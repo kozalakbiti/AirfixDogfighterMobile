@@ -1,0 +1,1006 @@
+using System;
+using System.Collections.Generic;
+using AirfixDogfighter.Combat;
+using AirfixDogfighter.Flight;
+using UnityEngine;
+using UnityEngine.Rendering;
+using UnityEngine.UI;
+using Random = UnityEngine.Random;
+
+namespace AirfixDogfighter.AI
+{
+    /// <summary>Skor ve düşürülen uçak sayacı (hedef balon/kule = 50, düşman uçağı = killScore).</summary>
+    public static class DogfightScore
+    {
+        public const int TargetScore = 50;
+
+        public static int Score { get; private set; }
+        public static int Kills { get; private set; }
+        public static event Action Changed;
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetStatics()
+        {
+            Score = 0;
+            Kills = 0;
+            Changed = null;
+            DestructibleTarget.AnyDestroyed -= OnTargetDestroyed;
+        }
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
+        private static void Hook()
+        {
+            DestructibleTarget.AnyDestroyed -= OnTargetDestroyed;
+            DestructibleTarget.AnyDestroyed += OnTargetDestroyed;
+        }
+
+        private static void OnTargetDestroyed(DestructibleTarget target)
+        {
+            AddScore(TargetScore);
+        }
+
+        public static void AddScore(int points)
+        {
+            Score += points;
+            Changed?.Invoke();
+        }
+
+        public static void AddKill(int points)
+        {
+            Kills++;
+            AddScore(points);
+        }
+    }
+
+    /// <summary>
+    /// Düşman maket uçağı: devriye → oyuncuyu görünce it dalaşı (öngörülü takip), SphereCast ile engelden kaçınma,
+    /// nişan tutunca kısa seri atış. Vurulunca duman çıkarır, canı bitince patlayıp düşer ve yeniden doğar.
+    /// Ayrıca ilk kayıtlı düşman, ekran dışı düşman oklarını ve skor sayacını içeren hafif bir HUD katmanını yönetir.
+    /// </summary>
+    [RequireComponent(typeof(Rigidbody))]
+    [DisallowMultipleComponent]
+    public sealed class EnemyFighterAI : MonoBehaviour, ITargetable
+    {
+        private enum State { Patrol, Attack, Falling, Dead }
+
+        private const int RaycastBufferSize = 8;
+
+        [Header("Hedef")]
+        [Tooltip("Boşsa sahnedeki AircraftController bulunur.")]
+        [SerializeField] private AircraftController _player;
+
+        [Header("Uçuş")]
+        [SerializeField] private float _patrolSpeed = 16f;
+        [SerializeField] private float _attackSpeed = 24f;
+        [SerializeField] private float _acceleration = 8f;
+        [SerializeField] private float _turnRate = 85f;
+        [SerializeField] private float _maxBankAngle = 60f;
+        [SerializeField] private float _bankResponse = 4f;
+        [SerializeField, Range(10f, 80f)] private float _maxClimbAngle = 40f;
+
+        [Header("Devriye Alanı")]
+        [SerializeField] private Vector3 _patrolCenter = new Vector3(0f, 28f, 0f);
+        [SerializeField] private Vector3 _patrolExtents = new Vector3(62f, 22f, 62f);
+        [SerializeField] private float _waypointReachDistance = 10f;
+        [SerializeField] private float _waypointTimeout = 12f;
+
+        [Header("Algılama")]
+        [SerializeField] private float _detectRange = 70f;
+        [SerializeField] private float _loseRange = 100f;
+
+        [Header("Engelden Kaçınma")]
+        [Tooltip("İleriye bakış süresi (sn); mesafe = hız × süre.")]
+        [SerializeField] private float _avoidLookAhead = 1.4f;
+        [SerializeField] private float _avoidRadius = 1.6f;
+        [SerializeField] private float _avoidTurnMultiplier = 1.8f;
+        [SerializeField] private LayerMask _obstacleMask = ~0;
+
+        [Header("Makineli Tüfek")]
+        [SerializeField] private Transform[] _muzzles;
+        [SerializeField] private float _fireRange = 55f;
+        [SerializeField] private float _fireAngle = 7f;
+        [SerializeField] private float _fireRate = 4f;
+        [SerializeField] private float _burstTime = 0.8f;
+        [SerializeField] private float _burstPause = 1.8f;
+        [SerializeField] private float _bulletSpeed = 120f;
+        [SerializeField] private float _bulletDamage = 2f;
+        [SerializeField] private float _bulletLifetime = 0.9f;
+        [Tooltip("Mermi başına rastgele sapma (derece).")]
+        [SerializeField] private float _spreadAngle = 2.5f;
+        [Tooltip("Her seri için ortak nişan hatası (derece): manevra yapan oyuncu seriden kaçabilir.")]
+        [SerializeField] private float _aimInaccuracy = 3f;
+        [SerializeField] private int _bulletPoolSize = 24;
+        [SerializeField] private float _tracerLength = 1.8f;
+        [SerializeField] private float _tracerWidth = 0.1f;
+        [SerializeField] private Material _tracerMaterial;
+
+        [Header("Can & Yeniden Doğma")]
+        [SerializeField] private float _maxHealth = 60f;
+        [SerializeField] private float _respawnDelay = 10f;
+        [SerializeField] private int _killScore = 200;
+        [SerializeField] private float _fallGravity = 20f;
+        [SerializeField] private float _fallSpin = 300f;
+
+        [Header("Görsel")]
+        [SerializeField] private Transform _propeller;
+        [SerializeField] private float _propellerRpm = 2400f;
+        [SerializeField] private Material _smokeMaterial;
+        [Tooltip("Can bu oranın altına düşünce duman başlar.")]
+        [SerializeField, Range(0f, 1f)] private float _smokeThreshold = 0.7f;
+        [SerializeField] private Color _debrisColor = new Color(0.12f, 0.12f, 0.12f);
+        [SerializeField] private Color _hitFlashColor = Color.white;
+
+        private struct Bullet
+        {
+            public Vector3 Position;
+            public Vector3 Velocity;
+            public float Life;
+            public Transform Visual;
+        }
+
+        private static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
+        private static readonly int ColorId = Shader.PropertyToID("_Color");
+        private static readonly RaycastHit[] RaycastHits = new RaycastHit[RaycastBufferSize];
+
+        private Rigidbody _rb;
+        private Transform _transform;
+        private Rigidbody _playerRb;
+        private Transform _playerTransform;
+        private Renderer[] _renderers;
+        private Collider[] _colliders;
+        private MaterialPropertyBlock _flashBlock;
+        private Transform _bulletRoot;
+        private Bullet[] _bullets;
+        private int _activeBullets;
+        private ParticleSystem _smoke;
+
+        private State _state = State.Patrol;
+        private Vector3 _spawnPosition;
+        private Quaternion _spawnRotation;
+        private Vector3 _forward;
+        private float _speed;
+        private float _bank;
+        private Vector3 _waypoint;
+        private float _waypointTimer;
+        private Vector3 _fallVelocity;
+        private float _fallTimer;
+
+        private float _health;
+        private float _respawnTimer;
+        private float _flashTimer;
+        private float _fireTimer;
+        private float _burstTimer;
+        private bool _burstActive;
+        private Vector2 _burstAimOffset;
+        private int _muzzleIndex;
+        private bool _registered;
+        private bool _partsVisible = true;
+        private float _lastSmokeRate = -1f;
+
+        public bool IsAlive => _state == State.Patrol || _state == State.Attack;
+        public bool IsAttacking => _state == State.Attack;
+        public float Health => _health;
+        public Vector3 AimPoint => _transform.position;
+        public Vector3 Velocity => IsAlive ? _forward * _speed : Vector3.zero;
+
+        // ---------------------------------------------------------------- Yaşam döngüsü
+
+        private void Awake()
+        {
+            _rb = GetComponent<Rigidbody>();
+            _transform = transform;
+
+            _rb.isKinematic = true;
+            _rb.useGravity = false;
+            _rb.interpolation = RigidbodyInterpolation.Interpolate;
+
+            if (_player == null) _player = FindAnyObjectByType<AircraftController>();
+            if (_player != null)
+            {
+                _playerRb = _player.GetComponent<Rigidbody>();
+                _playerTransform = _player.transform;
+            }
+
+            _renderers = GetComponentsInChildren<Renderer>(true);
+            _colliders = GetComponentsInChildren<Collider>(true);
+            _flashBlock = new MaterialPropertyBlock();
+
+            _spawnPosition = _transform.position;
+            _spawnRotation = _transform.rotation;
+            _forward = _transform.forward;
+            _speed = _patrolSpeed;
+            _health = _maxHealth;
+
+            EnsureMuzzles();
+            if (_tracerMaterial == null) _tracerMaterial = CreateFallbackMaterial("Universal Render Pipeline/Unlit", new Color(1f, 0.3f, 0.2f));
+            if (_smokeMaterial == null) _smokeMaterial = CreateFallbackMaterial("Universal Render Pipeline/Particles/Unlit", Color.white);
+            BuildBulletPool();
+            _smoke = BuildSmoke();
+
+            PickWaypoint();
+        }
+
+        private void OnEnable()
+        {
+            Enemies.Add(this);
+            if (IsAlive) Register();
+        }
+
+        private void OnDisable()
+        {
+            Enemies.Remove(this);
+            Unregister();
+        }
+
+        private void OnDestroy()
+        {
+            if (_bulletRoot != null) Destroy(_bulletRoot.gameObject);
+        }
+
+        private void FixedUpdate()
+        {
+            float dt = Time.fixedDeltaTime;
+
+            switch (_state)
+            {
+                case State.Patrol:
+                case State.Attack:
+                    UpdateState();
+                    Fly(dt);
+                    break;
+                case State.Falling:
+                    Fall(dt);
+                    break;
+            }
+        }
+
+        private void Update()
+        {
+            float dt = Time.deltaTime;
+
+            if (_state == State.Falling || _state == State.Dead)
+            {
+                _respawnTimer -= dt;
+                if (_respawnTimer <= 0f)
+                {
+                    if (_state == State.Falling) Crash(_rb.position);
+                    Respawn();
+                }
+            }
+
+            if (_flashTimer > 0f)
+            {
+                _flashTimer -= dt;
+                if (_flashTimer <= 0f) SetFlash(false);
+            }
+
+            if (_propeller != null && _state != State.Dead)
+            {
+                _propeller.Rotate(Vector3.forward, _propellerRpm * 6f * dt, Space.Self);
+            }
+
+            UpdateGun(dt);
+            SimulateBullets(dt);
+            UpdateSmoke();
+        }
+
+        private void LateUpdate()
+        {
+            // HUD katmanını yalnızca listedeki ilk düşman günceller.
+            if (Enemies.Count > 0 && Enemies[0] == this) UpdateHud();
+        }
+
+        // ---------------------------------------------------------------- Karar
+
+        private bool PlayerAvailable => _player != null && !_player.IsDestroyed;
+
+        private void UpdateState()
+        {
+            if (!PlayerAvailable)
+            {
+                _state = State.Patrol;
+                return;
+            }
+
+            float distanceSqr = (_playerTransform.position - _rb.position).sqrMagnitude;
+            if (_state == State.Patrol && distanceSqr < _detectRange * _detectRange)
+            {
+                _state = State.Attack;
+            }
+            else if (_state == State.Attack && distanceSqr > _loseRange * _loseRange)
+            {
+                _state = State.Patrol;
+                PickWaypoint();
+            }
+        }
+
+        private Vector3 GetGoal(Vector3 position, float dt)
+        {
+            if (_state == State.Attack && PlayerAvailable)
+            {
+                return GetLeadPoint(position);
+            }
+
+            _waypointTimer -= dt;
+            if (_waypointTimer <= 0f || (_waypoint - position).sqrMagnitude < _waypointReachDistance * _waypointReachDistance)
+            {
+                PickWaypoint();
+            }
+            return _waypoint;
+        }
+
+        private Vector3 GetLeadPoint(Vector3 from)
+        {
+            Vector3 playerPosition = _playerTransform.position;
+            Vector3 playerVelocity = _playerRb != null ? _playerRb.linearVelocity : Vector3.zero;
+            float time = Mathf.Min(1f, Vector3.Distance(from, playerPosition) / Mathf.Max(1f, _bulletSpeed));
+            return playerPosition + playerVelocity * time;
+        }
+
+        private void PickWaypoint()
+        {
+            _waypoint = _patrolCenter + new Vector3(
+                Random.Range(-_patrolExtents.x, _patrolExtents.x),
+                Random.Range(-_patrolExtents.y, _patrolExtents.y),
+                Random.Range(-_patrolExtents.z, _patrolExtents.z));
+            _waypointTimer = _waypointTimeout;
+        }
+
+        // ---------------------------------------------------------------- Uçuş
+
+        private void Fly(float dt)
+        {
+            Vector3 position = _rb.position;
+
+            Vector3 desired = GetGoal(position, dt) - position;
+            desired = desired.sqrMagnitude > 0.01f ? desired.normalized : _forward;
+            desired = ApplyBounds(position, desired);
+
+            bool avoiding = AvoidObstacles(position, ref desired);
+            desired = ClampClimb(desired);
+
+            float turnRate = _turnRate * (avoiding ? _avoidTurnMultiplier : 1f);
+            Vector3 newForward = ClampClimb(Vector3.RotateTowards(_forward, desired, turnRate * Mathf.Deg2Rad * dt, 0f));
+
+            // Yatış: yatay dönüş hızına orantılı (sağa dönüş = sağa yatış = -Z).
+            float yawDelta = Vector3.SignedAngle(Flatten(_forward), Flatten(newForward), Vector3.up);
+            float targetBank = Mathf.Clamp(-yawDelta / (_turnRate * dt), -1f, 1f) * _maxBankAngle;
+            _bank = Mathf.Lerp(_bank, targetBank, 1f - Mathf.Exp(-_bankResponse * dt));
+            _forward = newForward;
+
+            float targetSpeed = _state == State.Attack ? _attackSpeed : _patrolSpeed;
+            _speed = Mathf.MoveTowards(_speed, targetSpeed, _acceleration * dt);
+
+            Quaternion rotation = Quaternion.LookRotation(_forward, Vector3.up) * Quaternion.Euler(0f, 0f, _bank);
+            _rb.MoveRotation(rotation);
+            _rb.MovePosition(position + _forward * (_speed * dt));
+        }
+
+        private bool AvoidObstacles(Vector3 position, ref Vector3 desired)
+        {
+            float lookDistance = Mathf.Max(8f, _speed * _avoidLookAhead);
+            if (!Physics.SphereCast(position, _avoidRadius, _forward, out RaycastHit hit, lookDistance, _obstacleMask, QueryTriggerInteraction.Ignore))
+            {
+                return false;
+            }
+
+            Rigidbody hitBody = hit.rigidbody;
+            if (hitBody == _rb || (hitBody != null && hitBody == _playerRb)) return false;
+
+            float urgency = 1f - hit.distance / lookDistance;
+            Vector3 normal = hit.normal;
+
+            // Yüzey boyunca kay; tam dik çarpışmada oda merkezine, o da olmazsa yukarı yönel.
+            Vector3 slide = Vector3.ProjectOnPlane(_forward, normal);
+            if (slide.sqrMagnitude < 0.05f) slide = Vector3.ProjectOnPlane(_patrolCenter - position, normal);
+            if (slide.sqrMagnitude < 0.05f) slide = Vector3.ProjectOnPlane(Vector3.up, normal);
+
+            Vector3 escape = (slide.normalized + normal * (0.4f + urgency)).normalized;
+            desired = Vector3.Slerp(desired, escape, Mathf.Clamp01(0.5f + urgency)).normalized;
+
+            if (_state == State.Patrol && urgency > 0.5f) PickWaypoint();
+            return true;
+        }
+
+        private Vector3 ApplyBounds(Vector3 position, Vector3 desired)
+        {
+            Vector3 local = position - _patrolCenter;
+            bool outside = Mathf.Abs(local.x) > _patrolExtents.x || Mathf.Abs(local.z) > _patrolExtents.z;
+            if (outside)
+            {
+                Vector3 toCenter = (_patrolCenter - position).normalized;
+                desired = Vector3.Slerp(desired, toCenter, 0.6f).normalized;
+            }
+
+            float minY = _patrolCenter.y - _patrolExtents.y;
+            float maxY = _patrolCenter.y + _patrolExtents.y;
+            if (position.y < minY) desired.y = Mathf.Max(desired.y, 0.6f);
+            else if (position.y > maxY) desired.y = Mathf.Min(desired.y, -0.6f);
+
+            return desired.normalized;
+        }
+
+        private Vector3 ClampClimb(Vector3 direction)
+        {
+            float maxY = Mathf.Sin(_maxClimbAngle * Mathf.Deg2Rad);
+            Vector3 horizontal = Flatten(direction);
+            if (horizontal.sqrMagnitude < 0.0001f) horizontal = Flatten(_forward);
+            if (horizontal.sqrMagnitude < 0.0001f) horizontal = Vector3.forward;
+
+            float y = Mathf.Clamp(direction.y, -maxY, maxY);
+            return horizontal.normalized * Mathf.Sqrt(1f - y * y) + Vector3.up * y;
+        }
+
+        private static Vector3 Flatten(Vector3 v)
+        {
+            v.y = 0f;
+            return v;
+        }
+
+        private void Fall(float dt)
+        {
+            _fallTimer += dt;
+            _fallVelocity += Vector3.down * (_fallGravity * dt);
+
+            Vector3 position = _rb.position;
+            Vector3 step = _fallVelocity * dt;
+            float distance = step.magnitude;
+
+            if (_fallTimer > 6f || (distance > 0f && TryRaycast(position, step / distance, distance + 0.5f, out RaycastHit hit)))
+            {
+                Crash(position);
+                return;
+            }
+
+            _forward = Vector3.RotateTowards(_forward, _fallVelocity.normalized, 1.5f * dt, 0f);
+            _bank += _fallSpin * dt;
+
+            Quaternion rotation = Quaternion.LookRotation(_forward, Vector3.up) * Quaternion.Euler(0f, 0f, _bank);
+            _rb.MoveRotation(rotation);
+            _rb.MovePosition(position + step);
+        }
+
+        // ---------------------------------------------------------------- Hasar
+
+        public void TakeDamage(float amount, Vector3 point, Vector3 normal)
+        {
+            if (!IsAlive || amount <= 0f) return;
+
+            _health -= amount;
+            CombatFx.PlaySparks(point, normal, 6);
+
+            // Vurulunca saldırıya geç (oyuncu dışında kimse ateş etmiyor).
+            if (PlayerAvailable) _state = State.Attack;
+
+            if (_health <= 0f)
+            {
+                StartFalling();
+                return;
+            }
+
+            _flashTimer = 0.07f;
+            SetFlash(true);
+        }
+
+        private void StartFalling()
+        {
+            _health = 0f;
+            _state = State.Falling;
+            _fallVelocity = _forward * _speed;
+            _fallTimer = 0f;
+            _respawnTimer = _respawnDelay;
+            _burstActive = false;
+            SetFlash(false);
+            Unregister();
+
+            CombatFx.PlayExplosion(_rb.position, 1.1f, _debrisColor, 10);
+            DogfightScore.AddKill(_killScore);
+        }
+
+        private void Crash(Vector3 position)
+        {
+            _state = State.Dead;
+            CombatFx.PlayExplosion(position, 1.8f, _debrisColor, 22);
+            SetPartsVisible(false);
+        }
+
+        private void Respawn()
+        {
+            _state = State.Patrol;
+            _health = _maxHealth;
+            _forward = _spawnRotation * Vector3.forward;
+            _bank = 0f;
+            _speed = _patrolSpeed;
+
+            _rb.position = _spawnPosition;
+            _rb.rotation = _spawnRotation;
+            _transform.SetPositionAndRotation(_spawnPosition, _spawnRotation);
+
+            _smoke.Clear();
+            SetPartsVisible(true);
+            Register();
+            PickWaypoint();
+        }
+
+        private void Register()
+        {
+            if (_registered) return;
+            _registered = true;
+            for (int i = 0; i < _colliders.Length; i++) DamageableRegistry.Register(_colliders[i], this);
+            TargetRegistry.Register(this);
+        }
+
+        private void Unregister()
+        {
+            if (!_registered) return;
+            _registered = false;
+            for (int i = 0; i < _colliders.Length; i++) DamageableRegistry.Unregister(_colliders[i]);
+            TargetRegistry.Unregister(this);
+        }
+
+        private void SetPartsVisible(bool visible)
+        {
+            if (_partsVisible == visible) return;
+            _partsVisible = visible;
+            for (int i = 0; i < _renderers.Length; i++)
+            {
+                if (_renderers[i] is ParticleSystemRenderer) continue; // duman kendi kendine söner
+                _renderers[i].enabled = visible;
+            }
+            for (int i = 0; i < _colliders.Length; i++) _colliders[i].enabled = visible;
+        }
+
+        private void SetFlash(bool on)
+        {
+            for (int i = 0; i < _renderers.Length; i++)
+            {
+                Renderer renderer = _renderers[i];
+                if (renderer is ParticleSystemRenderer) continue;
+
+                if (on)
+                {
+                    renderer.GetPropertyBlock(_flashBlock);
+                    _flashBlock.SetColor(BaseColorId, _hitFlashColor);
+                    _flashBlock.SetColor(ColorId, _hitFlashColor);
+                    renderer.SetPropertyBlock(_flashBlock);
+                }
+                else
+                {
+                    renderer.SetPropertyBlock(null);
+                }
+            }
+        }
+
+        private void UpdateSmoke()
+        {
+            float rate = 0f;
+            if (_state == State.Falling)
+            {
+                rate = 60f;
+            }
+            else if (IsAlive)
+            {
+                float health01 = _health / _maxHealth;
+                if (health01 < _smokeThreshold) rate = Mathf.Lerp(30f, 6f, health01 / _smokeThreshold);
+            }
+
+            if (Mathf.Approximately(rate, _lastSmokeRate)) return;
+            _lastSmokeRate = rate;
+
+            ParticleSystem.EmissionModule emission = _smoke.emission;
+            emission.rateOverTime = rate;
+
+            ParticleSystem.MainModule main = _smoke.main;
+            main.startColor = _state == State.Falling
+                ? new ParticleSystem.MinMaxGradient(new Color(0.1f, 0.1f, 0.1f, 0.85f), new Color(0.25f, 0.22f, 0.2f, 0.85f))
+                : new ParticleSystem.MinMaxGradient(new Color(0.35f, 0.35f, 0.35f, 0.7f), new Color(0.6f, 0.6f, 0.6f, 0.7f));
+
+            if (rate > 0f && !_smoke.isPlaying) _smoke.Play();
+        }
+
+        // ---------------------------------------------------------------- Silah
+
+        private void UpdateGun(float dt)
+        {
+            if (_fireTimer > 0f) _fireTimer -= dt;
+            if (_state != State.Attack || !PlayerAvailable) return;
+
+            _burstTimer -= dt;
+            if (_burstTimer <= 0f)
+            {
+                _burstActive = !_burstActive;
+                _burstTimer = _burstActive ? _burstTime : _burstPause;
+                if (_burstActive) _burstAimOffset = Random.insideUnitCircle * _aimInaccuracy;
+            }
+            if (!_burstActive) return;
+
+            Vector3 position = _transform.position;
+            Vector3 toLead = GetLeadPoint(position) - position;
+            float distance = toLead.magnitude;
+            if (distance > _fireRange || distance < 0.5f) return;
+            if (Vector3.Angle(_transform.forward, toLead) > _fireAngle) return;
+
+            if (_fireTimer <= 0f)
+            {
+                _fireTimer = 1f / Mathf.Max(0.1f, _fireRate);
+                FireBullet(toLead / distance);
+            }
+        }
+
+        private void FireBullet(Vector3 aimDirection)
+        {
+            if (_activeBullets >= _bullets.Length) return;
+
+            Transform muzzle = _muzzles[_muzzleIndex];
+            _muzzleIndex = (_muzzleIndex + 1) % _muzzles.Length;
+
+            Vector2 spread = Random.insideUnitCircle * _spreadAngle + _burstAimOffset;
+            Vector3 direction = Quaternion.AngleAxis(spread.x, _transform.up) * Quaternion.AngleAxis(spread.y, _transform.right) * aimDirection;
+
+            ref Bullet bullet = ref _bullets[_activeBullets];
+            bullet.Position = muzzle.position;
+            bullet.Velocity = direction * (_bulletSpeed + _speed);
+            bullet.Life = _bulletLifetime;
+            PlaceTracer(bullet.Visual, bullet.Position, direction);
+            bullet.Visual.gameObject.SetActive(true);
+            _activeBullets++;
+        }
+
+        private void SimulateBullets(float dt)
+        {
+            for (int i = _activeBullets - 1; i >= 0; i--)
+            {
+                ref Bullet bullet = ref _bullets[i];
+                bullet.Life -= dt;
+
+                Vector3 step = bullet.Velocity * dt;
+                float distance = step.magnitude;
+                if (distance <= 0f) continue;
+                Vector3 direction = step / distance;
+
+                if (TryRaycast(bullet.Position, direction, distance, out RaycastHit hit))
+                {
+                    if (_playerRb != null && hit.collider.attachedRigidbody == _playerRb)
+                    {
+                        _player.ApplyDamage(_bulletDamage);
+                        CombatFx.PlaySparks(hit.point, hit.normal, 8);
+                    }
+                    else
+                    {
+                        CombatFx.PlaySparks(hit.point, hit.normal, 4);
+                    }
+
+                    DeactivateBullet(i);
+                    continue;
+                }
+
+                bullet.Position += step;
+                if (bullet.Life <= 0f)
+                {
+                    DeactivateBullet(i);
+                    continue;
+                }
+
+                PlaceTracer(bullet.Visual, bullet.Position, direction);
+            }
+        }
+
+        private void DeactivateBullet(int index)
+        {
+            int last = _activeBullets - 1;
+            _bullets[index].Visual.gameObject.SetActive(false);
+            if (index != last)
+            {
+                Bullet temp = _bullets[index];
+                _bullets[index] = _bullets[last];
+                _bullets[last] = temp;
+            }
+            _activeBullets--;
+        }
+
+        private void PlaceTracer(Transform visual, Vector3 head, Vector3 direction)
+        {
+            visual.SetPositionAndRotation(head - direction * (_tracerLength * 0.5f), Quaternion.LookRotation(direction));
+        }
+
+        private bool TryRaycast(Vector3 origin, Vector3 direction, float distance, out RaycastHit closestHit)
+        {
+            int count = Physics.RaycastNonAlloc(origin, direction, RaycastHits, distance, _obstacleMask, QueryTriggerInteraction.Ignore);
+            closestHit = default;
+            float closest = float.MaxValue;
+            bool found = false;
+
+            for (int i = 0; i < count; i++)
+            {
+                RaycastHit hit = RaycastHits[i];
+                if (hit.collider.attachedRigidbody == _rb) continue;
+                if (hit.distance < closest)
+                {
+                    closest = hit.distance;
+                    closestHit = hit;
+                    found = true;
+                }
+            }
+            return found;
+        }
+
+        // ---------------------------------------------------------------- Kurulum
+
+        private void EnsureMuzzles()
+        {
+            if (_muzzles != null && _muzzles.Length > 0)
+            {
+                bool valid = true;
+                for (int i = 0; i < _muzzles.Length; i++) valid &= _muzzles[i] != null;
+                if (valid) return;
+            }
+
+            _muzzles = new Transform[2];
+            for (int i = 0; i < 2; i++)
+            {
+                var muzzle = new GameObject(i == 0 ? "Muzzle_L" : "Muzzle_R").transform;
+                muzzle.SetParent(_transform, false);
+                muzzle.localPosition = new Vector3(i == 0 ? -1f : 1f, -0.05f, 0.8f);
+                _muzzles[i] = muzzle;
+            }
+        }
+
+        private void BuildBulletPool()
+        {
+            _bulletRoot = new GameObject(name + "_BulletPool").transform;
+            Mesh cube = Resources.GetBuiltinResource<Mesh>("Cube.fbx");
+
+            _bullets = new Bullet[Mathf.Max(1, _bulletPoolSize)];
+            for (int i = 0; i < _bullets.Length; i++)
+            {
+                var go = new GameObject("EnemyTracer");
+                go.transform.SetParent(_bulletRoot, false);
+                go.transform.localScale = new Vector3(_tracerWidth, _tracerWidth, _tracerLength);
+                go.AddComponent<MeshFilter>().sharedMesh = cube;
+                var renderer = go.AddComponent<MeshRenderer>();
+                renderer.sharedMaterial = _tracerMaterial;
+                renderer.shadowCastingMode = ShadowCastingMode.Off;
+                renderer.receiveShadows = false;
+                go.SetActive(false);
+                _bullets[i].Visual = go.transform;
+            }
+        }
+
+        private ParticleSystem BuildSmoke()
+        {
+            var go = new GameObject("Smoke");
+            go.transform.SetParent(_transform, false);
+            go.transform.localPosition = new Vector3(0f, 0.1f, -0.6f);
+            go.transform.localRotation = Quaternion.LookRotation(Vector3.back);
+
+            var ps = go.AddComponent<ParticleSystem>();
+            ps.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+
+            ParticleSystem.MainModule main = ps.main;
+            main.playOnAwake = false;
+            main.loop = true;
+            main.simulationSpace = ParticleSystemSimulationSpace.World;
+            main.maxParticles = 200;
+            main.startLifetime = new ParticleSystem.MinMaxCurve(0.8f, 1.6f);
+            main.startSpeed = new ParticleSystem.MinMaxCurve(0.5f, 2f);
+            main.startSize = new ParticleSystem.MinMaxCurve(0.6f, 1.2f);
+            main.startRotation = new ParticleSystem.MinMaxCurve(0f, Mathf.PI * 2f);
+            main.gravityModifier = -0.05f;
+
+            ParticleSystem.EmissionModule emission = ps.emission;
+            emission.rateOverTime = 0f;
+
+            ParticleSystem.ShapeModule shape = ps.shape;
+            shape.enabled = true;
+            shape.shapeType = ParticleSystemShapeType.Cone;
+            shape.angle = 12f;
+            shape.radius = 0.15f;
+
+            ParticleSystem.SizeOverLifetimeModule size = ps.sizeOverLifetime;
+            size.enabled = true;
+            size.size = new ParticleSystem.MinMaxCurve(1f, AnimationCurve.Linear(0f, 0.6f, 1f, 2.2f));
+
+            ParticleSystem.ColorOverLifetimeModule color = ps.colorOverLifetime;
+            color.enabled = true;
+            var gradient = new Gradient();
+            gradient.SetKeys(
+                new[] { new GradientColorKey(Color.white, 0f), new GradientColorKey(Color.white, 1f) },
+                new[] { new GradientAlphaKey(1f, 0f), new GradientAlphaKey(0.6f, 0.5f), new GradientAlphaKey(0f, 1f) });
+            color.color = new ParticleSystem.MinMaxGradient(gradient);
+
+            var renderer = go.GetComponent<ParticleSystemRenderer>();
+            renderer.sharedMaterial = _smokeMaterial;
+            renderer.shadowCastingMode = ShadowCastingMode.Off;
+            renderer.receiveShadows = false;
+            return ps;
+        }
+
+        private static Material CreateFallbackMaterial(string shaderName, Color color)
+        {
+            Shader shader = Shader.Find(shaderName);
+            if (shader == null) shader = Shader.Find("Sprites/Default");
+            var material = new Material(shader) { name = "Enemy_Fallback" };
+            if (material.HasProperty("_BaseColor")) material.SetColor("_BaseColor", color);
+            if (material.HasProperty("_Color")) material.SetColor("_Color", color);
+            return material;
+        }
+
+        // ================================================================ Paylaşılan HUD katmanı
+        // Ekran dışı düşman okları + üst orta skor sayacı. Ayrı bir Canvas'ta, MobileFlightHUD'dan bağımsız.
+
+        private static readonly List<EnemyFighterAI> Enemies = new List<EnemyFighterAI>(8);
+        private static readonly List<RectTransform> HudArrows = new List<RectTransform>(8);
+        private static Canvas _hudCanvas;
+        private static RectTransform _hudRect;
+        private static Text _scoreText;
+        private static Sprite _arrowSprite;
+        private static Camera _hudCamera;
+        private static int _shownScore = -1;
+        private static int _shownKills = -1;
+
+        private const float ArrowSize = 46f;
+        private const float ArrowMargin = 60f;
+        private static readonly Color ArrowColor = new Color(1f, 0.2f, 0.15f, 0.9f);
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetStatics()
+        {
+            Enemies.Clear();
+            HudArrows.Clear();
+            _hudCanvas = null;
+            _hudRect = null;
+            _scoreText = null;
+            _arrowSprite = null;
+            _hudCamera = null;
+            _shownScore = -1;
+            _shownKills = -1;
+        }
+
+        private static void UpdateHud()
+        {
+            if (_hudCanvas == null) BuildHud();
+            if (_hudCamera == null) _hudCamera = Camera.main;
+
+            if (DogfightScore.Score != _shownScore || DogfightScore.Kills != _shownKills)
+            {
+                _shownScore = DogfightScore.Score;
+                _shownKills = DogfightScore.Kills;
+                _scoreText.text = "SKOR " + _shownScore + "     DÜŞÜRÜLEN " + _shownKills; // yalnızca değişince
+            }
+
+            while (HudArrows.Count < Enemies.Count) HudArrows.Add(CreateArrow());
+
+            Vector2 halfSize = _hudRect.rect.size * 0.5f;
+            for (int i = 0; i < HudArrows.Count; i++)
+            {
+                RectTransform arrow = HudArrows[i];
+                bool show = false;
+
+                if (i < Enemies.Count && _hudCamera != null && Enemies[i].IsAlive &&
+                    TryGetIndicator(Enemies[i]._transform.position, halfSize, out Vector2 position, out float angle))
+                {
+                    show = true;
+                    arrow.anchoredPosition = position;
+                    arrow.localRotation = Quaternion.Euler(0f, 0f, angle);
+                }
+
+                if (arrow.gameObject.activeSelf != show) arrow.gameObject.SetActive(show);
+            }
+        }
+
+        private static bool TryGetIndicator(Vector3 worldPosition, Vector2 halfSize, out Vector2 position, out float angle)
+        {
+            Vector3 viewport = _hudCamera.WorldToViewportPoint(worldPosition);
+            bool behind = viewport.z < 0f;
+
+            position = default;
+            angle = 0f;
+
+            if (!behind && viewport.x > 0.02f && viewport.x < 0.98f && viewport.y > 0.02f && viewport.y < 0.98f)
+            {
+                return false; // ekranda görünüyor
+            }
+
+            Vector2 direction = new Vector2((viewport.x - 0.5f) * halfSize.x * 2f, (viewport.y - 0.5f) * halfSize.y * 2f);
+            if (behind) direction = -direction;
+            if (direction.sqrMagnitude < 0.0001f) direction = Vector2.down;
+
+            Vector2 limit = new Vector2(Mathf.Max(1f, halfSize.x - ArrowMargin), Mathf.Max(1f, halfSize.y - ArrowMargin));
+            float scale = Mathf.Min(
+                Mathf.Abs(direction.x) > 0.0001f ? limit.x / Mathf.Abs(direction.x) : float.MaxValue,
+                Mathf.Abs(direction.y) > 0.0001f ? limit.y / Mathf.Abs(direction.y) : float.MaxValue);
+
+            position = direction * scale;
+            angle = Mathf.Atan2(direction.y, direction.x) * Mathf.Rad2Deg - 90f; // ok sprite'ı yukarı bakar
+            return true;
+        }
+
+        private static void BuildHud()
+        {
+            var canvasGo = new GameObject("EnemyHUD_Canvas", typeof(RectTransform), typeof(Canvas), typeof(CanvasScaler));
+            _hudCanvas = canvasGo.GetComponent<Canvas>();
+            _hudCanvas.renderMode = RenderMode.ScreenSpaceOverlay;
+            _hudCanvas.sortingOrder = 11;
+
+            var scaler = canvasGo.GetComponent<CanvasScaler>();
+            scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
+            scaler.referenceResolution = new Vector2(1920f, 1080f);
+            scaler.matchWidthOrHeight = 0.5f;
+
+            _hudRect = (RectTransform)canvasGo.transform;
+            _arrowSprite = CreateArrowSprite();
+            HudArrows.Clear();
+
+            var textGo = new GameObject("ScoreText", typeof(RectTransform));
+            var textRect = (RectTransform)textGo.transform;
+            textRect.SetParent(_hudRect, false);
+            textRect.anchorMin = textRect.anchorMax = new Vector2(0.5f, 1f);
+            textRect.pivot = new Vector2(0.5f, 1f);
+            textRect.anchoredPosition = new Vector2(0f, -24f);
+            textRect.sizeDelta = new Vector2(900f, 60f);
+
+            _scoreText = textGo.AddComponent<Text>();
+            _scoreText.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+            _scoreText.fontSize = 36;
+            _scoreText.fontStyle = FontStyle.Bold;
+            _scoreText.alignment = TextAnchor.UpperCenter;
+            _scoreText.color = Color.white;
+            _scoreText.raycastTarget = false;
+            _scoreText.horizontalOverflow = HorizontalWrapMode.Overflow;
+
+            var shadow = textGo.AddComponent<Shadow>();
+            shadow.effectColor = new Color(0f, 0f, 0f, 0.6f);
+            shadow.effectDistance = new Vector2(2f, -2f);
+
+            _shownScore = -1;
+            _shownKills = -1;
+        }
+
+        private static RectTransform CreateArrow()
+        {
+            var go = new GameObject("EnemyArrow", typeof(RectTransform));
+            var rect = (RectTransform)go.transform;
+            rect.SetParent(_hudRect, false);
+            rect.anchorMin = rect.anchorMax = new Vector2(0.5f, 0.5f);
+            rect.sizeDelta = new Vector2(ArrowSize, ArrowSize);
+
+            var image = go.AddComponent<Image>();
+            image.sprite = _arrowSprite;
+            image.color = ArrowColor;
+            image.raycastTarget = false;
+
+            go.SetActive(false);
+            return rect;
+        }
+
+        /// <summary>Yukarı bakan dolu üçgen (yalnızca kurulumda bir kez üretilir).</summary>
+        private static Sprite CreateArrowSprite()
+        {
+            const int size = 64;
+            var texture = new Texture2D(size, size, TextureFormat.RGBA32, false)
+            {
+                name = "EnemyArrow",
+                wrapMode = TextureWrapMode.Clamp,
+                filterMode = FilterMode.Bilinear
+            };
+
+            var pixels = new Color32[size * size];
+            for (int y = 0; y < size; y++)
+            {
+                float t = (float)y / (size - 1);               // 0 = taban, 1 = uç
+                float halfWidth = (1f - t) * size * 0.45f;
+                for (int x = 0; x < size; x++)
+                {
+                    float dx = Mathf.Abs(x + 0.5f - size * 0.5f);
+                    float alpha = Mathf.Clamp01(halfWidth - dx + 0.5f);
+                    if (y < 2) alpha = 0f;
+                    pixels[y * size + x] = new Color32(255, 255, 255, (byte)(alpha * 255f));
+                }
+            }
+
+            texture.SetPixels32(pixels);
+            texture.Apply(false, true);
+            return Sprite.Create(texture, new Rect(0f, 0f, size, size), new Vector2(0.5f, 0.5f), 100f);
+        }
+    }
+}

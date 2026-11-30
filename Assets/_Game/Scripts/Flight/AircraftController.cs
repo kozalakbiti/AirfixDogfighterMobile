@@ -1,0 +1,621 @@
+using System;
+using AirfixDogfighter.Combat;
+using UnityEngine;
+#if ENABLE_INPUT_SYSTEM
+using UnityEngine.InputSystem;
+#endif
+
+namespace AirfixDogfighter.Flight
+{
+    /// <summary>
+    /// Arcade maket uçak uçuş kontrolcüsü.
+    /// Girişler: Klavye (WASD / Ok tuşları, Shift = Turbo, Space = Fren), Gamepad ve mobil UI (SetMobileInput).
+    /// Tüm kaynaklar aynı karede birleştirilir; Update/FixedUpdate içinde allocation yapılmaz.
+    /// </summary>
+    [RequireComponent(typeof(Rigidbody))]
+    [DisallowMultipleComponent]
+    public sealed class AircraftController : MonoBehaviour
+    {
+        [Header("Hız")]
+        [SerializeField] private float _cruiseSpeed = 22f;
+        [SerializeField] private float _boostSpeed = 38f;
+        [SerializeField] private float _brakeSpeed = 11f;
+        [SerializeField] private float _minSpeed = 8f;
+        [SerializeField] private float _acceleration = 16f;
+        [SerializeField] private float _deceleration = 26f;
+        [Tooltip("Tırmanışta yavaşlama / dalışta hızlanma miktarı (m/s).")]
+        [SerializeField] private float _gravityInfluence = 6f;
+
+        [Header("Turbo Enerjisi")]
+        [Tooltip("Dolu depoyla kesintisiz turbo süresi (sn).")]
+        [SerializeField] private float _boostDuration = 3.5f;
+        [Tooltip("Saniyede dolan oran (0-1).")]
+        [SerializeField] private float _boostRechargeRate = 0.25f;
+        [SerializeField] private float _boostRechargeDelay = 0.75f;
+        [Tooltip("Enerji tükendikten sonra turbonun tekrar açılması için gereken minimum enerji.")]
+        [SerializeField, Range(0f, 1f)] private float _boostRestartThreshold = 0.2f;
+
+        [Header("Manevra")]
+        [SerializeField] private float _pitchRate = 95f;
+        [Tooltip("Maksimum yatış açısı (derece). Uçak bu açıyı geçip kendi etrafında dönmez.")]
+        [SerializeField, Range(10f, 89f)] private float _maxBankAngle = 65f;
+        [Tooltip("Yatış açısının değişebileceği en yüksek hız (derece/sn).")]
+        [SerializeField] private float _maxRollRate = 220f;
+        [Tooltip("Hedef yatış açısına yaklaşma keskinliği (giriş varken).")]
+        [SerializeField] private float _bankResponse = 7f;
+        [Tooltip("Giriş bırakılınca kanatları düzeltme keskinliği (auto-level).")]
+        [SerializeField] private float _autoLevelResponse = 3.5f;
+        [Tooltip("Maksimum yatışta dünya Y ekseni etrafında yatay dönüş hızı (derece/sn).")]
+        [SerializeField] private float _turnRate = 115f;
+        [Tooltip("Yatış oluşmadan önce dönüşü başlatan doğrudan dümen desteği (derece/sn).")]
+        [SerializeField] private float _inputYawAssist = 20f;
+        [Tooltip("Giriş yumuşatma keskinliği (yüksek = daha sert tepki).")]
+        [SerializeField] private float _inputResponse = 9f;
+        [Tooltip("Hava freni basılıyken dönüş hızına eklenen oran (0.35 = %35 daha keskin).")]
+        [SerializeField] private float _brakeTurnBonus = 0.35f;
+        [SerializeField] private float _boostTurnMultiplier = 0.85f;
+        [Tooltip("false (varsayılan, arcade): W / Yukarı / joystick yukarı = tırman, S / Aşağı = dal.\ntrue: uçak simülasyonu tarzı ters yunuslama.")]
+        [SerializeField] private bool _invertPitch;
+
+        [Header("Pervane")]
+        [SerializeField] private Transform _propeller;
+        [SerializeField] private Vector3 _propellerAxis = Vector3.forward;
+        [SerializeField] private float _propellerIdleRpm = 600f;
+        [SerializeField] private float _propellerRpmPerSpeed = 90f;
+
+        [Header("Çarpışma & Hasar")]
+        [SerializeField] private float _maxHealth = 250f;
+        [Tooltip("Bu darbe hızının altındaki çarpmalar hasar vermez (sadece seker).")]
+        [SerializeField] private float _damageThresholdSpeed = 6f;
+        [SerializeField] private float _damagePerImpactSpeed = 2.5f;
+        [SerializeField] private float _maxDamagePerHit = 35f;
+        [SerializeField] private float _invulnerabilityTime = 0.6f;
+        [SerializeField] private float _bounceStrength = 9f;
+        [SerializeField] private float _bounceDecay = 4f;
+        [Tooltip("Çarpmada burnun yüzeyden uzağa ne kadar çevrileceği.")]
+        [SerializeField, Range(0f, 1f)] private float _deflectAmount = 0.55f;
+        [Tooltip("Kafa kafaya çarpmada korunan hız oranı.")]
+        [SerializeField, Range(0f, 1f)] private float _speedKeptOnHit = 0.6f;
+        [SerializeField] private float _scrapeDamagePerSecond = 4f;
+        [SerializeField] private float _scrapePushStrength = 25f;
+
+        [Header("Kıvılcım Efekti (opsiyonel)")]
+        [Tooltip("Simulation Space = World olmalı.")]
+        [SerializeField] private ParticleSystem _sparkEffect;
+        [SerializeField] private int _sparksPerHit = 24;
+        [SerializeField] private int _sparksPerScrape = 4;
+        [SerializeField] private float _scrapeSparkInterval = 0.08f;
+
+        [Header("Yere İniş & Kalkış")]
+        [Tooltip("Yüzey normalinin Y bileşeni bundan büyükse zemin sayılır (0.7 ≈ 45° eğim).")]
+        [SerializeField, Range(0f, 1f)] private float _groundNormalMinY = 0.7f;
+        [Tooltip("Bu dikey darbe hızının altındaki yere temaslar hasarsız iniş sayılır.")]
+        [SerializeField] private float _maxLandingImpact = 9f;
+        [Tooltip("Yerdeyken hedef hız oranı (seyir hızına göre).")]
+        [SerializeField, Range(0f, 1f)] private float _groundSpeedFactor = 0.6f;
+        [Tooltip("Kalkışta verilen dikey hız (m/s).")]
+        [SerializeField] private float _takeoffLift = 9f;
+        [Tooltip("Kalkışta burnun anında kalkacağı açı (derece).")]
+        [SerializeField] private float _takeoffPitch = 14f;
+        [Tooltip("Turbo basılı değilse kalkış için gereken hız oranı (seyir hızına göre).")]
+        [SerializeField, Range(0f, 1f)] private float _takeoffMinSpeedFactor = 0.85f;
+
+        [Header("Sıkışma Kurtarma (H / DÜZELT)")]
+        [SerializeField] private float _recoverHeight = 2f;
+        [SerializeField] private float _recoverCooldown = 1f;
+
+        [Header("Yeniden Doğma")]
+        [Tooltip("Can bitince patlama sonrası otomatik olarak başlangıç noktasında yeniden doğ.")]
+        [SerializeField] private bool _autoRespawn = true;
+        [SerializeField] private float _respawnDelay = 3f;
+        [Tooltip("Yeniden doğduktan sonra hasar almama süresi (sn).")]
+        [SerializeField] private float _spawnProtectionTime = 2f;
+        [SerializeField] private Color _deathDebrisColor = new Color(0.35f, 0.4f, 0.25f);
+
+        [Header("İrtifa")]
+        [Tooltip("İrtifa hesabı için zemin yüksekliği (dünya Y).")]
+        [SerializeField] private float _groundHeight;
+
+        /// <summary>(mevcut, maksimum)</summary>
+        public event Action<float, float> HealthChanged;
+        /// <summary>(temas noktası, 0-1 darbe şiddeti)</summary>
+        public event Action<Vector3, float> Impacted;
+        public event Action Destroyed;
+        public event Action Respawned;
+
+        private Rigidbody _rb;
+        private Transform _transform;
+
+        private Vector2 _mobileStick;
+        private bool _mobileBoost;
+        private bool _mobileBrake;
+
+        private Vector2 _rawInput;
+        private Vector2 _smoothedInput;
+        private bool _boostHeld;
+        private bool _brakeHeld;
+
+        private float _currentSpeed;
+        private float _boostEnergy = 1f;
+        private float _boostRechargeTimer;
+        private bool _boostDepleted;
+        private Vector3 _bounceVelocity;
+
+        private float _health;
+        private float _invulnerableTimer;
+        private float _scrapeSparkTimer;
+        private bool _isDestroyed;
+
+        private const float GroundedGraceTime = 0.15f;
+        private const float TakeoffLockTime = 0.6f;
+        private float _groundedTimer;
+        private Vector3 _groundNormal = Vector3.up;
+        private float _takeoffLockTimer;
+        private bool _recoverRequested;
+        private float _recoverCooldownTimer;
+
+        private Vector3 _spawnPosition;
+        private Quaternion _spawnRotation;
+        private float _respawnTimer;
+        private float _spawnProtectionTimer;
+
+        public float CurrentSpeed => _currentSpeed;
+        public float CruiseSpeed => _cruiseSpeed;
+        public float BoostSpeed => _boostSpeed;
+        /// <summary>0 = seyir hızı veya altı, 1 = tam turbo hızı.</summary>
+        public float BoostBlend => Mathf.Clamp01(Mathf.InverseLerp(_cruiseSpeed, _boostSpeed, _currentSpeed));
+        public float BoostEnergy01 => _boostEnergy;
+        public bool IsBoosting { get; private set; }
+        public bool IsBraking { get; private set; }
+        public float Altitude => _transform.position.y - _groundHeight;
+        public float Health => _health;
+        public float MaxHealth => _maxHealth;
+        public bool IsDestroyed => _isDestroyed;
+        /// <summary>Zemin, masa üstü gibi yatay bir yüzeye inmiş mi?</summary>
+        public bool IsGrounded => _groundedTimer > 0f;
+        public bool CanRecover => !_isDestroyed && _recoverCooldownTimer <= 0f;
+
+        private void Awake()
+        {
+            _rb = GetComponent<Rigidbody>();
+            _transform = transform;
+
+            _rb.useGravity = false;
+            _rb.interpolation = RigidbodyInterpolation.Interpolate;
+            _rb.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
+            _rb.constraints = RigidbodyConstraints.FreezeRotation;
+            _rb.linearDamping = 0f;
+            _rb.angularDamping = 0f;
+
+            _health = _maxHealth;
+            _currentSpeed = _cruiseSpeed;
+
+            _spawnPosition = _transform.position;
+            _spawnRotation = _transform.rotation;
+        }
+
+        /// <summary>Mobil UI'dan her kare çağrılır. Klavye/gamepad ile toplanır.</summary>
+        public void SetMobileInput(Vector2 stick, bool boost, bool brake)
+        {
+            _mobileStick = stick;
+            _mobileBoost = boost;
+            _mobileBrake = brake;
+        }
+
+        /// <summary>Sıkışma kurtarma: uçağı bulunduğu yerin biraz yukarısına, yatay konuma alır (H tuşu / DÜZELT).</summary>
+        public void Recover()
+        {
+            if (CanRecover) _recoverRequested = true;
+        }
+
+        /// <summary>Hava akımı (updraft) gibi dış kaynaklardan yukarı itiş. Fizik adımında çağrılmalıdır.</summary>
+        public void AddLift(float deltaVelocity, float maxUpwardSpeed)
+        {
+            if (_isDestroyed) return;
+
+            if (_bounceVelocity.y < maxUpwardSpeed)
+            {
+                _bounceVelocity.y = Mathf.Min(maxUpwardSpeed, _bounceVelocity.y + deltaVelocity);
+            }
+            _groundedTimer = 0f;
+        }
+
+        public void ApplyDamage(float amount)
+        {
+            if (_isDestroyed || amount <= 0f || _spawnProtectionTimer > 0f) return;
+
+            _health = Mathf.Max(0f, _health - amount);
+            HealthChanged?.Invoke(_health, _maxHealth);
+
+            if (_health <= 0f) Die();
+        }
+
+        public void ResetAircraft(Vector3 position, Quaternion rotation)
+        {
+            _isDestroyed = false;
+            _health = _maxHealth;
+            _boostEnergy = 1f;
+            _boostDepleted = false;
+            _currentSpeed = _cruiseSpeed;
+            _bounceVelocity = Vector3.zero;
+            _smoothedInput = Vector2.zero;
+
+            _groundedTimer = 0f;
+            _takeoffLockTimer = 0f;
+            _recoverRequested = false;
+            _respawnTimer = 0f;
+
+            _rb.useGravity = false;
+            _rb.constraints = RigidbodyConstraints.FreezeRotation;
+            _rb.position = position;
+            _rb.rotation = rotation;
+            _transform.SetPositionAndRotation(position, rotation); // interpolasyon eski konumdan kaymasın
+            _rb.linearVelocity = rotation * Vector3.forward * _currentSpeed;
+            _rb.angularVelocity = Vector3.zero;
+
+            HealthChanged?.Invoke(_health, _maxHealth);
+        }
+
+        /// <summary>Başlangıç noktasında tam canla yeniden doğ (kısa hasar koruması ile).</summary>
+        public void Respawn()
+        {
+            ResetAircraft(_spawnPosition, _spawnRotation);
+            _spawnProtectionTimer = _spawnProtectionTime;
+            _invulnerableTimer = _spawnProtectionTime;
+            Respawned?.Invoke();
+        }
+
+        private void Update()
+        {
+            if (_spawnProtectionTimer > 0f) _spawnProtectionTimer -= Time.deltaTime;
+
+            if (_isDestroyed && _autoRespawn)
+            {
+                _respawnTimer -= Time.deltaTime;
+                if (_respawnTimer <= 0f) Respawn();
+            }
+
+            ReadInput();
+            SpinPropeller(Time.deltaTime);
+
+            if (_invulnerableTimer > 0f) _invulnerableTimer -= Time.deltaTime;
+            if (_scrapeSparkTimer > 0f) _scrapeSparkTimer -= Time.deltaTime;
+            if (_recoverCooldownTimer > 0f) _recoverCooldownTimer -= Time.deltaTime;
+        }
+
+        private void FixedUpdate()
+        {
+            if (_isDestroyed) return;
+
+            float dt = Time.fixedDeltaTime;
+            if (_groundedTimer > 0f) _groundedTimer -= dt;
+            if (_takeoffLockTimer > 0f) _takeoffLockTimer -= dt;
+
+            if (_recoverRequested)
+            {
+                _recoverRequested = false;
+                PerformRecover();
+            }
+
+            _smoothedInput = Vector2.Lerp(_smoothedInput, _rawInput, 1f - Mathf.Exp(-_inputResponse * dt));
+
+            UpdateBoost(dt);
+            if (IsGrounded) TryTakeoff();
+            UpdateSpeed(dt);
+            Quaternion rotation = UpdateRotation(dt);
+            UpdateVelocity(rotation, dt);
+        }
+
+        private void ReadInput()
+        {
+            Vector2 stick = _mobileStick;
+            bool boost = _mobileBoost;
+            bool brake = _mobileBrake;
+
+#if ENABLE_INPUT_SYSTEM
+            Keyboard kb = Keyboard.current;
+            if (kb != null)
+            {
+                if (kb.aKey.isPressed || kb.leftArrowKey.isPressed) stick.x -= 1f;
+                if (kb.dKey.isPressed || kb.rightArrowKey.isPressed) stick.x += 1f;
+                if (kb.wKey.isPressed || kb.upArrowKey.isPressed) stick.y += 1f;
+                if (kb.sKey.isPressed || kb.downArrowKey.isPressed) stick.y -= 1f;
+                boost |= kb.leftShiftKey.isPressed || kb.rightShiftKey.isPressed;
+                brake |= kb.spaceKey.isPressed;
+                if (kb.hKey.wasPressedThisFrame) Recover();
+            }
+
+            Gamepad pad = Gamepad.current;
+            if (pad != null)
+            {
+                stick += pad.leftStick.ReadValue();
+                boost |= pad.rightTrigger.isPressed || pad.buttonSouth.isPressed;
+                brake |= pad.leftTrigger.isPressed || pad.buttonEast.isPressed;
+            }
+#endif
+
+            stick.x = Mathf.Clamp(stick.x, -1f, 1f);
+            stick.y = Mathf.Clamp(stick.y, -1f, 1f);
+            if (_invertPitch) stick.y = -stick.y;
+
+            _rawInput = stick;
+            _boostHeld = boost;
+            _brakeHeld = brake;
+        }
+
+        private void UpdateBoost(float dt)
+        {
+            if (_boostDepleted && _boostEnergy >= _boostRestartThreshold) _boostDepleted = false;
+
+            IsBraking = _brakeHeld;
+            IsBoosting = _boostHeld && !_brakeHeld && !_boostDepleted && _boostEnergy > 0f;
+
+            if (IsBoosting)
+            {
+                _boostEnergy -= dt / Mathf.Max(0.01f, _boostDuration);
+                _boostRechargeTimer = _boostRechargeDelay;
+                if (_boostEnergy <= 0f)
+                {
+                    _boostEnergy = 0f;
+                    _boostDepleted = true;
+                }
+            }
+            else if (_boostRechargeTimer > 0f)
+            {
+                _boostRechargeTimer -= dt;
+            }
+            else
+            {
+                _boostEnergy = Mathf.Min(1f, _boostEnergy + _boostRechargeRate * dt);
+            }
+        }
+
+        private void UpdateSpeed(float dt)
+        {
+            float target;
+            if (IsGrounded)
+            {
+                // Yerde: taksi hızı, frenle tamamen durabilir.
+                target = IsBoosting ? _boostSpeed : (IsBraking ? 0f : _cruiseSpeed * _groundSpeedFactor);
+            }
+            else
+            {
+                target = IsBoosting ? _boostSpeed : (IsBraking ? _brakeSpeed : _cruiseSpeed);
+                target -= _transform.forward.y * _gravityInfluence;
+                target = Mathf.Max(_minSpeed, target);
+            }
+
+            float rate = target > _currentSpeed ? _acceleration : _deceleration;
+            _currentSpeed = Mathf.MoveTowards(_currentSpeed, target, rate * dt);
+        }
+
+        private Quaternion UpdateRotation(float dt)
+        {
+            Quaternion rotation = _rb.rotation;
+            Vector3 forward = rotation * Vector3.forward;
+            Vector3 up = rotation * Vector3.up;
+
+            float turnMul = IsBraking ? 1f + _brakeTurnBonus : (IsBoosting ? _boostTurnMultiplier : 1f);
+
+            // Ufka göre yatış açısı: + = sola yatık, - = sağa yatık (Unity'de +Z dönüşü sola yatırır).
+            Vector3 horizonUp = Vector3.ProjectOnPlane(Vector3.up, forward);
+            float horizonMagnitude = horizonUp.magnitude;
+            // Dikey uçuşta (looping) ufuk tanımsızlaşır; yatış kontrolü zayıflar.
+            float horizonWeight = Mathf.Clamp01(horizonMagnitude * 2f);
+            float bankAngle = horizonMagnitude > 0.001f ? Vector3.SignedAngle(horizonUp, up, forward) : 0f;
+
+            // Hedef yatış: giriş varsa ±maxBank, yoksa 0 (auto-level). Asla 360° fırıldak yok.
+            bool hasRollInput = Mathf.Abs(_rawInput.x) > 0.1f;
+            float targetBank = -_smoothedInput.x * _maxBankAngle;
+            float response = hasRollInput ? _bankResponse : _autoLevelResponse;
+            float rollSpeed = Mathf.Clamp(Mathf.DeltaAngle(bankAngle, targetBank) * response, -_maxRollRate, _maxRollRate);
+            float rollDelta = rollSpeed * horizonWeight * dt;
+
+            // Unity: +X dönüşü burnu aşağı indirir.
+            float pitchDelta = -_smoothedInput.y * _pitchRate * turnMul * dt;
+
+            // Yatay dönüş (banking turn): yatışla orantılı, dünya Y ekseni etrafında.
+            float bankRatio = Mathf.Clamp(Mathf.Sin(bankAngle * Mathf.Deg2Rad) / Mathf.Sin(_maxBankAngle * Mathf.Deg2Rad), -1f, 1f);
+            float yawSpeed = (-bankRatio * _turnRate + _smoothedInput.x * _inputYawAssist) * turnMul * horizonWeight;
+            float yawDelta = yawSpeed * dt;
+
+            rotation = Quaternion.AngleAxis(yawDelta, Vector3.up) * rotation * Quaternion.Euler(pitchDelta, 0f, rollDelta);
+
+            // Yerdeyken burun zemine gömülmesin.
+            if (IsGrounded)
+            {
+                Vector3 newForward = rotation * Vector3.forward;
+                if (Vector3.Dot(newForward, _groundNormal) < 0f)
+                {
+                    Vector3 alongGround = Vector3.ProjectOnPlane(newForward, _groundNormal);
+                    if (alongGround.sqrMagnitude > 0.0001f)
+                    {
+                        rotation = Quaternion.FromToRotation(newForward, alongGround.normalized) * rotation;
+                    }
+                }
+            }
+
+            _rb.MoveRotation(rotation);
+            return rotation;
+        }
+
+        private void UpdateVelocity(Quaternion rotation, float dt)
+        {
+            _bounceVelocity = Vector3.Lerp(_bounceVelocity, Vector3.zero, 1f - Mathf.Exp(-_bounceDecay * dt));
+            Vector3 velocity = rotation * Vector3.forward * _currentSpeed;
+
+            if (IsGrounded)
+            {
+                // Yüzey boyunca kay ve temasını korumak için hafifçe bastır.
+                velocity = Vector3.ProjectOnPlane(velocity, _groundNormal) - _groundNormal * 0.5f;
+            }
+
+            _rb.linearVelocity = velocity + _bounceVelocity;
+            _rb.angularVelocity = Vector3.zero;
+        }
+
+        /// <summary>Yerdeyken: (Turbo veya yeterli hız) + yukarı girişi ile havalan.</summary>
+        private void TryTakeoff()
+        {
+            bool pullUp = _rawInput.y > 0.3f;
+            bool enoughPower = _boostHeld || _currentSpeed >= _cruiseSpeed * _takeoffMinSpeedFactor;
+            if (!pullUp || !enoughPower) return;
+
+            _groundedTimer = 0f;
+            _takeoffLockTimer = TakeoffLockTime;
+            _bounceVelocity += _groundNormal * _takeoffLift;
+            _currentSpeed = Mathf.Max(_currentSpeed, _cruiseSpeed);
+
+            Quaternion rotation = _rb.rotation;
+            _rb.rotation = Quaternion.AngleAxis(-_takeoffPitch, rotation * Vector3.right) * rotation;
+        }
+
+        private void PerformRecover()
+        {
+            _recoverCooldownTimer = _recoverCooldown;
+
+            Vector3 position = _rb.position + Vector3.up * _recoverHeight;
+            Vector3 forward = Vector3.ProjectOnPlane(_rb.rotation * Vector3.forward, Vector3.up);
+            if (forward.sqrMagnitude < 0.0001f) forward = Vector3.forward;
+            forward.Normalize();
+
+            // Burnun hemen önü duvarsa ters yöne çevir.
+            if (Physics.Raycast(position, forward, 8f, ~0, QueryTriggerInteraction.Ignore)) forward = -forward;
+
+            Quaternion rotation = Quaternion.LookRotation(forward, Vector3.up);
+            _rb.position = position;
+            _rb.rotation = rotation;
+            _transform.SetPositionAndRotation(position, rotation);
+
+            _currentSpeed = Mathf.Max(_currentSpeed, _cruiseSpeed * 0.7f);
+            _bounceVelocity = Vector3.zero;
+            _smoothedInput = Vector2.zero;
+            _groundedTimer = 0f;
+            _takeoffLockTimer = TakeoffLockTime;
+            _invulnerableTimer = 1f;
+            _rb.linearVelocity = forward * _currentSpeed;
+            _rb.angularVelocity = Vector3.zero;
+        }
+
+        private bool IsGroundContact(Vector3 normal)
+        {
+            return _takeoffLockTimer <= 0f &&
+                   normal.y >= _groundNormalMinY &&
+                   (_rb.rotation * Vector3.up).y > 0.5f;
+        }
+
+        private void Land(Vector3 normal)
+        {
+            _groundedTimer = GroundedGraceTime;
+            _groundNormal = normal;
+
+            // Yere doğru olan sekme bileşenini sil.
+            float into = Vector3.Dot(_bounceVelocity, normal);
+            if (into < 0f) _bounceVelocity -= normal * into;
+        }
+
+        private void SpinPropeller(float dt)
+        {
+            if (_propeller == null) return;
+
+            float rpm = _propellerIdleRpm + _currentSpeed * _propellerRpmPerSpeed;
+            _propeller.Rotate(_propellerAxis, rpm * 6f * dt, Space.Self); // rpm * 360 / 60
+        }
+
+        private void OnCollisionEnter(Collision collision)
+        {
+            if (_isDestroyed || collision.contactCount == 0) return;
+
+            ContactPoint contact = collision.GetContact(0);
+            Vector3 normal = GetNormalTowardsSelf(contact);
+            float impactSpeed = Mathf.Abs(Vector3.Dot(collision.relativeVelocity, normal));
+
+            // Yumuşak yere temas = hasarsız iniş (zemin, masa üstü, raf).
+            if (IsGroundContact(normal) && impactSpeed <= _maxLandingImpact)
+            {
+                Land(normal);
+                return;
+            }
+
+            Quaternion rotation = _rb.rotation;
+            Vector3 forward = rotation * Vector3.forward;
+            float headOn = Mathf.Clamp01(-Vector3.Dot(forward, normal));
+
+            // Burnu yüzeyden uzaklaştır (sekme).
+            Vector3 reflected = Vector3.Reflect(forward, normal);
+            Vector3 newForward = Vector3.Slerp(forward, reflected, _deflectAmount * headOn);
+            if (newForward.sqrMagnitude > 0.0001f)
+            {
+                _rb.rotation = Quaternion.LookRotation(newForward, rotation * Vector3.up);
+            }
+
+            _bounceVelocity = normal * (_bounceStrength + impactSpeed * 0.3f);
+            _currentSpeed *= Mathf.Lerp(1f, _speedKeptOnHit, headOn);
+
+            EmitSparks(contact.point, normal, _sparksPerHit);
+            Impacted?.Invoke(contact.point, Mathf.Clamp01(impactSpeed / _boostSpeed));
+
+            if (_invulnerableTimer <= 0f && impactSpeed > _damageThresholdSpeed)
+            {
+                _invulnerableTimer = _invulnerabilityTime;
+                float damage = Mathf.Min(_maxDamagePerHit, (impactSpeed - _damageThresholdSpeed) * _damagePerImpactSpeed);
+                ApplyDamage(damage);
+            }
+        }
+
+        private void OnCollisionStay(Collision collision)
+        {
+            if (_isDestroyed || collision.contactCount == 0) return;
+
+            ContactPoint contact = collision.GetContact(0);
+            Vector3 normal = GetNormalTowardsSelf(contact);
+
+            // Yerde duruyor/taksi yapıyorsa sürtünme hasarı yok.
+            if (IsGroundContact(normal))
+            {
+                Land(normal);
+                return;
+            }
+
+            // Sürtünme: yüzeyden yavaşça it, küçük hasar ve seyrek kıvılcım.
+            _bounceVelocity += normal * (_scrapePushStrength * Time.fixedDeltaTime);
+            ApplyDamage(_scrapeDamagePerSecond * Time.fixedDeltaTime);
+
+            if (_scrapeSparkTimer <= 0f)
+            {
+                _scrapeSparkTimer = _scrapeSparkInterval;
+                EmitSparks(contact.point, normal, _sparksPerScrape);
+            }
+        }
+
+        private Vector3 GetNormalTowardsSelf(in ContactPoint contact)
+        {
+            Vector3 normal = contact.normal;
+            if (Vector3.Dot(normal, _rb.position - contact.point) < 0f) normal = -normal;
+            return normal;
+        }
+
+        private void EmitSparks(Vector3 point, Vector3 normal, int count)
+        {
+            if (_sparkEffect == null || count <= 0) return;
+
+            _sparkEffect.transform.SetPositionAndRotation(point, Quaternion.LookRotation(normal));
+            _sparkEffect.Emit(count);
+        }
+
+        private void Die()
+        {
+            if (_isDestroyed) return;
+
+            _isDestroyed = true;
+            IsBoosting = false;
+            IsBraking = false;
+            _rb.constraints = RigidbodyConstraints.None;
+            _rb.useGravity = true;
+            _respawnTimer = _respawnDelay;
+
+            CombatFx.PlayExplosion(_rb.position, 1.4f, _deathDebrisColor, 16);
+            Destroyed?.Invoke();
+        }
+    }
+}
