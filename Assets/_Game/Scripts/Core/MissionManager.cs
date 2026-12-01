@@ -18,7 +18,7 @@ namespace AirfixDogfighter.Core
     ///   Birim grubu adından çıkarılır: "M1_"/"Library" → 1, "M3_"/"Bathroom" → 3, "M4_"/"Upper"/"Boss" → 4, diğerleri → 2.
     ///   Görevde yok edilen düşman bir daha doğmaz: ölümünden _deactivateDelay sn sonra GameObject'i kapatılır.
     ///   Birimi olmayan görev kendiliğinden geçilir.
-    /// SERBEST UÇUŞ — tüm birimler etkin, tüm oda kapıları başta açılır (bildirimsiz), görev/zafer/süre yok; düşmanlar normal
+    /// SERBEST UÇUŞ (barış ortamı: EnemyRules.Peaceful) — tüm birimler etkin ama saldırmaz; tüm oda kapıları başta açılır, görev/zafer/süre yok; düşmanlar normal
     ///   şekilde yeniden doğar (pratik), HUD yalnızca düşürülen düşman sayısını gösterir.
     /// Update'te allocation yoktur; HUD yalnızca Changed olayında güncellenir.
     /// </summary>
@@ -33,7 +33,7 @@ namespace AirfixDogfighter.Core
         private const string ClearUpperTitle = "GÖREV 4/4 (FİNAL): Üst Katı Temizle";
         private const string VictoryTitle = "TEBRİKLER! TÜM HİKAYE GÖREVLERİ TAMAMLANDI!";
         private const string FreeFlightTitle = "SERBEST UÇUŞ";
-        private const string FreeFlightIntro = "SERBEST UÇUŞ: Tüm kapılar açık — süre yok, özgürce keşfet!";
+        private const string FreeFlightIntro = "SERBEST UÇUŞ: Barış ortamı — düşmanlar ateş etmez, hedef talimi yapabilirsin!";
 
         private const string Mission1Done = "GÖREV 1 TAMAMLANDI! Çalışma Odası Kapısı Açıldı";
         private const string Mission2Done = "GÖREV 2 TAMAMLANDI! Banyoya İlerle";
@@ -101,6 +101,8 @@ namespace AirfixDogfighter.Core
             Instance = this;
             Time.timeScale = 1f;
             TechLevelManager.ResetForMission();   // görev Teknoloji Seviyesi 1 ile başlar
+            // Serbest Uçuş = barış ortamı (düşmanlar saldırmaz, ateş etmez, hasar vermez); Hikaye modunda tam yapay zekâ
+            EnemyRules.Peaceful = GameSettings.Mode == GameMode.FreeFlight;
         }
 
         private void OnEnable()

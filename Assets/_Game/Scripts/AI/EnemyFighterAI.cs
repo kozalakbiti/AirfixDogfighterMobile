@@ -341,7 +341,7 @@ namespace AirfixDogfighter.AI
 
         private void UpdateState()
         {
-            if (!PlayerAvailable)
+            if (!PlayerAvailable || EnemyRules.Peaceful)   // Serbest Uçuş: yalnızca sakin devriye, takip / saldırı yok
             {
                 _state = State.Patrol;
                 return;
@@ -842,7 +842,7 @@ namespace AirfixDogfighter.AI
                 {
                     if (_playerRb != null && hit.collider.attachedRigidbody == _playerRb)
                     {
-                        _player.ApplyDamage(_bulletDamage);
+                        if (!EnemyRules.Peaceful) _player.ApplyDamage(_bulletDamage);   // Serbest Uçuş: düşman hasar vermez
                         CombatFx.PlaySparks(hit.point, hit.normal, 8);
                     }
                     else

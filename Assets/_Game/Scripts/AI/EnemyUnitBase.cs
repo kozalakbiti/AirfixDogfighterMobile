@@ -5,6 +5,22 @@ using UnityEngine;
 namespace AirfixDogfighter.AI
 {
     /// <summary>
+    /// Düşman davranış kuralları. Peaceful (Serbest Uçuş): uçaklar yalnızca devriye uçar (takip / saldırı yok), yer birimleri
+    /// (tank, asker, karargah, uçaksavar, gemi) yerinde sabit durur ve nişan almaz, hiçbir düşman mermisi oyuncuya hasar vermez;
+    /// oyuncu yine de hepsini vurabilir (hedef talimi). MissionManager oyun moduna göre ayarlar; Hikaye modunda false.
+    /// </summary>
+    public static class EnemyRules
+    {
+        public static bool Peaceful { get; set; }
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetStatics()
+        {
+            Peaceful = false;
+        }
+    }
+
+    /// <summary>
     /// Yer birlikleri (tank, asker) için ortak temel: can, hasar, beyaz parlama, kayıt (Damageable/Target registry),
     /// skor, yeniden doğma, oyuncu referansları ve havuzlanmış silah.
     /// </summary>
@@ -115,7 +131,7 @@ namespace AirfixDogfighter.AI
 
             if (_alive)
             {
-                TickAlive(dt);
+                if (!EnemyRules.Peaceful) TickAlive(dt);   // Serbest Uçuş: yerinde sabit, nişan / ateş yok
             }
             else
             {

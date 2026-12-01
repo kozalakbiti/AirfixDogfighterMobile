@@ -80,7 +80,7 @@ namespace AirfixDogfighter.AI
                 {
                     if (player != null && playerBody != null && hit.collider.attachedRigidbody == playerBody)
                     {
-                        player.ApplyDamage(damage);
+                        if (!EnemyRules.Peaceful) player.ApplyDamage(damage);   // Serbest Uçuş: düşman hasar vermez
                         CombatFx.PlaySparks(hit.point, hit.normal, 8);
                     }
                     else
