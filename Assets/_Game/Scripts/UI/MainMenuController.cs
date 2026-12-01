@@ -42,7 +42,8 @@ namespace AirfixDogfighter.UI
         private readonly Image[] _schemeFrames = new Image[3];
         private readonly Image[] _modelFrames = new Image[3];
         private TMP_Text _schemeLabel, _volumeValue, _sensitivityValue;
-        private Toggle _invertToggle;
+        private Toggle _invertToggle, _gyroToggle;
+        private Image[] _qualityButtons;
 
         private void Awake()
         {
@@ -104,6 +105,8 @@ namespace AirfixDogfighter.UI
                     _state = MenuState.Settings;
                     _hint.SetActive(false);
                     _invertToggle.SetIsOnWithoutNotify(GameSettings.InvertY); // kayıtla senkron tik
+                    _gyroToggle.SetIsOnWithoutNotify(GameSettings.GyroEnabled);
+                    UiFactory.SetChoice(_qualityButtons, GameSettings.GraphicsQuality);
                     _settingsPanel.SetActive(true);
                     break;
             }
@@ -247,8 +250,12 @@ namespace AirfixDogfighter.UI
 
             _schemeLabel = UiFactory.MakeText(p, "Selected", "", 28, UiFactory.Muted, TextAnchor.MiddleCenter, top, new Vector2(0f, -690f), new Vector2(inner, 50f), false);
             // Standart ASCII ok: özel ◀/◄ sembolü fontta yoktu (□ çıkıyordu)
-            UiFactory.MakeButton(p, "Back", "< Masaya Dön", new Vector2(0.5f, 0f), new Vector2(0f, 60f), new Vector2(360f, 84f),
-                UiFactory.ButtonDark, UiFactory.Gold, 32, Back);
+            // Zemin neredeyse opak: yarı saydam buton arkadaki 3D masadaki yuvarlak objeyi (boya paleti vb.) butonun ortasında gösteriyordu.
+            // "<" bir TMP zengin metin etiketi başlangıcı sayılmasın diye etikette rich text kapalı.
+            Button back = UiFactory.MakeButton(p, "Back", "< Masaya Dön", new Vector2(0.5f, 0f), new Vector2(0f, 60f), new Vector2(360f, 84f),
+                new Color32(28, 36, 50, 250), UiFactory.Gold, 32, Back);
+            TMP_Text backLabel = back.GetComponentInChildren<TMP_Text>();
+            if (backLabel != null) backLabel.richText = false;
             _paintPanel = panel.gameObject;
             _paintPanel.SetActive(false);
         }
@@ -272,7 +279,7 @@ namespace AirfixDogfighter.UI
         {
             var center = new Vector2(0.5f, 0.5f);
             Image dim = UiFactory.MakeFill(canvas, "SettingsDim", new Color(0f, 0f, 0f, 0.45f));
-            Image panel = UiFactory.MakeImage(dim.transform, "SettingsPanel", center, Vector2.zero, new Vector2(860f, 660f), UiFactory.Glass);
+            Image panel = UiFactory.MakeImage(dim.transform, "SettingsPanel", center, Vector2.zero, new Vector2(860f, 880f), UiFactory.Glass);
             UiFactory.AddFrame(panel);
             Transform p = panel.transform;
             var top = new Vector2(0.5f, 1f);
@@ -291,6 +298,14 @@ namespace AirfixDogfighter.UI
 
             _invertToggle = UiFactory.MakeLabeledToggle(p, "InvertY", top, new Vector2(-320f, -455f), 56f, GameSettings.InvertY, UiFactory.ButtonDark, UiFactory.Gold,
                 "Yukarı/Aşağı Ters (uçak kumandası gibi)", 32, UiFactory.Cream, 650f, OnInvertChanged);
+
+            _gyroToggle = UiFactory.MakeLabeledToggle(p, "Gyro", top, new Vector2(-320f, -540f), 56f, GameSettings.GyroEnabled, UiFactory.ButtonDark, UiFactory.Gold,
+                "Jiroskop Kontrolü (Telefon Eğimi)", 32, UiFactory.Cream, 650f, OnGyroChanged);
+
+            // Grafik Kalitesi: [Düşük] [Orta] [Yüksek] — anında uygulanır (aynı Airfix_GraphicsQuality anahtarı, Duraklat → Ayarlar ile ortak)
+            _qualityButtons = UiFactory.MakeChoiceGroup(p, "GraphicsQuality", "Grafik Kalitesi", GameSettings.GraphicsQualityNames, top,
+                new Vector2(0f, -665f), 700f, 72f, 30, 32, OnQualitySelected);
+            UiFactory.SetChoice(_qualityButtons, GameSettings.GraphicsQuality);
 
             UiFactory.MakeButton(p, "Close", "Kaydet ve Kapat", new Vector2(0.5f, 0f), new Vector2(0f, 70f), new Vector2(400f, 88f),
                 UiFactory.ButtonDark, UiFactory.Cream, 34, Back);
@@ -311,6 +326,19 @@ namespace AirfixDogfighter.UI
         {
             GameSettings.JoystickSensitivity = v;
             OnSensitivityLabel(v);
+        }
+
+        private void OnQualitySelected(int quality)
+        {
+            GameSettings.GraphicsQuality = quality;
+            GameSettings.Save();
+            UiFactory.SetChoice(_qualityButtons, quality);
+        }
+
+        private static void OnGyroChanged(bool on)
+        {
+            GameSettings.GyroEnabled = on;   // aynı Airfix_GyroEnabled anahtarı: Duraklat → Ayarlar açılışta buradan okur
+            GameSettings.Save();
         }
 
         private static void OnInvertChanged(bool on)

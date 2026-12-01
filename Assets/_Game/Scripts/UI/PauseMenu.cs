@@ -19,7 +19,8 @@ namespace AirfixDogfighter.UI
         private GameObject _pauseButton, _overlay, _mainView, _settingsView;
         private Slider _volumeSlider, _sensitivitySlider;
         private TMP_Text _volumeValue, _sensitivityValue;
-        private Toggle _invertToggle;
+        private Toggle _invertToggle, _gyroToggle;
+        private Image[] _qualityButtons;
         private float _previousTimeScale = 1f;
 
         public bool IsPaused { get; private set; }
@@ -71,6 +72,8 @@ namespace AirfixDogfighter.UI
             AudioListener.pause = false;
             _overlay.SetActive(false);
             _pauseButton.SetActive(true);
+            // Oyuncu telefonu duraklatmadayken farklı açıda tutmuş olabilir: mevcut eğim yeni "düz uçuş" referansı
+            GameSettings.RequestGyroCalibration();
         }
 
         private void Restart()
@@ -114,18 +117,18 @@ namespace AirfixDogfighter.UI
             _pauseButton = pause.gameObject;
 
             Image dim = UiFactory.MakeFill(canvas, "PauseOverlay", new Color(0f, 0f, 0f, 0.5f));
-            Image panel = UiFactory.MakeImage(dim.transform, "Panel", center, Vector2.zero, new Vector2(640f, 700f), UiFactory.Glass);
+            Image panel = UiFactory.MakeImage(dim.transform, "Panel", center, Vector2.zero, new Vector2(640f, 880f), UiFactory.Glass);
             UiFactory.AddFrame(panel);
             var top = new Vector2(0.5f, 1f);
             var size = new Vector2(480f, 100f);
 
             // Ana görünüm: Devam Et -> Ayarlar -> Yeniden Başlat -> Ana Menüye Dön (koyu cam + amber vurgu)
             RectTransform main = UiFactory.MakeRect(panel.transform, "MainView", Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero);
-            UiFactory.MakeText(main, "Title", "DURAKLATILDI", 54, UiFactory.Gold, TextAnchor.MiddleCenter, top, new Vector2(0f, -70f), new Vector2(600f, 80f));
-            UiFactory.MakeButton(main, "Resume", "Devam Et", top, new Vector2(0f, -190f), size, UiFactory.ButtonDark, UiFactory.Cream, 38, Resume);
-            UiFactory.MakeButton(main, "Settings", "Ayarlar", top, new Vector2(0f, -310f), size, UiFactory.ButtonDark, UiFactory.Cream, 38, OpenSettings);
-            UiFactory.MakeButton(main, "Restart", "Yeniden Başlat", top, new Vector2(0f, -430f), size, UiFactory.ButtonDark, UiFactory.Cream, 38, Restart);
-            UiFactory.MakeButton(main, "MainMenu", "Ana Menüye Dön", top, new Vector2(0f, -550f), size, UiFactory.ButtonDark, UiFactory.Cream, 38, ToMainMenu);
+            UiFactory.MakeText(main, "Title", "DURAKLATILDI", 54, UiFactory.Gold, TextAnchor.MiddleCenter, top, new Vector2(0f, -110f), new Vector2(600f, 80f));
+            UiFactory.MakeButton(main, "Resume", "Devam Et", top, new Vector2(0f, -250f), size, UiFactory.ButtonDark, UiFactory.Cream, 38, Resume);
+            UiFactory.MakeButton(main, "Settings", "Ayarlar", top, new Vector2(0f, -370f), size, UiFactory.ButtonDark, UiFactory.Cream, 38, OpenSettings);
+            UiFactory.MakeButton(main, "Restart", "Yeniden Başlat", top, new Vector2(0f, -490f), size, UiFactory.ButtonDark, UiFactory.Cream, 38, Restart);
+            UiFactory.MakeButton(main, "MainMenu", "Ana Menüye Dön", top, new Vector2(0f, -610f), size, UiFactory.ButtonDark, UiFactory.Cream, 38, ToMainMenu);
             _mainView = main.gameObject;
 
             BuildSettingsView(panel.transform, top, size);
@@ -155,7 +158,17 @@ namespace AirfixDogfighter.UI
             _invertToggle = UiFactory.MakeLabeledToggle(s, "InvertY", top, new Vector2(-240f, -460f), 56f, GameSettings.InvertY,
                 UiFactory.ButtonDark, UiFactory.Gold, "Yukarı/Aşağı Ters", 32, UiFactory.Cream, 420f, OnInvertChanged);
 
-            UiFactory.MakeButton(s, "Back", "< Geri", top, new Vector2(0f, -575f), buttonSize, UiFactory.ButtonDark, UiFactory.Cream, 38, CloseSettings);
+            _gyroToggle = UiFactory.MakeLabeledToggle(s, "Gyro", top, new Vector2(-240f, -545f), 56f, GameSettings.GyroEnabled,
+                UiFactory.ButtonDark, UiFactory.Gold, "Jiroskop Kontrolü (Telefon Eğimi)", 28, UiFactory.Cream, 480f, OnGyroChanged);
+
+            // Grafik Kalitesi: [Düşük] [Orta] [Yüksek] — oyun duraklıyken de anında uygulanır
+            _qualityButtons = UiFactory.MakeChoiceGroup(s, "GraphicsQuality", "Grafik Kalitesi", GameSettings.GraphicsQualityNames, top,
+                new Vector2(0f, -655f), 540f, 70f, 30, 30, OnQualitySelected);
+            UiFactory.SetChoice(_qualityButtons, GameSettings.GraphicsQuality);
+
+            Button back = UiFactory.MakeButton(s, "Back", "< Geri", top, new Vector2(0f, -775f), buttonSize, UiFactory.ButtonDark, UiFactory.Cream, 38, CloseSettings);
+            TMP_Text backLabel = back.GetComponentInChildren<TMP_Text>();
+            if (backLabel != null) backLabel.richText = false;   // "<" zengin metin etiketi sayılmasın
 
             _settingsView = s.gameObject;
             _settingsView.SetActive(false);
@@ -169,9 +182,18 @@ namespace AirfixDogfighter.UI
             _volumeSlider.SetValueWithoutNotify(volume);
             _sensitivitySlider.SetValueWithoutNotify(sens);
             _invertToggle.SetIsOnWithoutNotify(GameSettings.InvertY);
+            _gyroToggle.SetIsOnWithoutNotify(GameSettings.GyroEnabled);
+            UiFactory.SetChoice(_qualityButtons, GameSettings.GraphicsQuality);
             SetVolumeLabel(volume);
             SetSensitivityLabel(sens);
             ShowSettings(true);
+        }
+
+        private void OnQualitySelected(int quality)
+        {
+            GameSettings.GraphicsQuality = quality;
+            GameSettings.Save();
+            UiFactory.SetChoice(_qualityButtons, quality);
         }
 
         private void CloseSettings()
@@ -202,6 +224,12 @@ namespace AirfixDogfighter.UI
         private static void OnInvertChanged(bool on)
         {
             GameSettings.InvertY = on; // ControlsChanged → MobileFlightHUD uçağa anında iletir
+            GameSettings.Save();
+        }
+
+        private static void OnGyroChanged(bool on)
+        {
+            GameSettings.GyroEnabled = on; // ControlsChanged → MobileFlightHUD sensörü açar/kapatır (açılınca kalibre eder)
             GameSettings.Save();
         }
 

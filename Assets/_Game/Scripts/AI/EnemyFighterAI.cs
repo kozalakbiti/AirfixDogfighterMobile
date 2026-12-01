@@ -70,10 +70,26 @@ namespace AirfixDogfighter.AI
         [SerializeField] private AircraftController _player;
 
         [Header("Uçuş")]
-        [SerializeField] private float _patrolSpeed = 16f;
-        [SerializeField] private float _attackSpeed = 24f;
+        // Oyuncu seyir hızıyla aynı oranda düşürüldü (×0.66): devriye ≈ 38 km/h, saldırı ≈ 57 km/h (oyuncu 52, turbo 90).
+        [SerializeField] private float _patrolSpeed = 10.5f;
+        [SerializeField] private float _attackSpeed = 16f;
         [SerializeField] private float _acceleration = 8f;
-        [SerializeField] private float _turnRate = 85f;
+        [Tooltip("Takip dönüş hızı (°/sn). 85 → 65: arkada sürekli kilitli kalmaz, oyuncu manevrayla kurtulup karşı saldırı yapabilir.")]
+        [SerializeField] private float _turnRate = 65f;
+
+        [Header("Mesafe & Kopma Manevrası")]
+        [Tooltip("Oyuncuya bundan fazla yaklaşmaz (m). Kapanma hızına göre biraz daha erken kopar.")]
+        [SerializeField] private float _minEngageDistance = 15f;
+        [Tooltip("Kapanma hızı (m/s) başına kopma mesafesine eklenen pay (sn): kafa kafaya gelişte erken kırar.")]
+        [SerializeField] private float _closingLookAhead = 0.4f;
+        [Tooltip("Kopma manevrasının en kısa süresi (sn).")]
+        [SerializeField] private float _breakOffTime = 1.6f;
+        [Tooltip("Kopmadan sonra oyuncu bu mesafeden uzaklaşınca (ya da süre ×2 dolunca) yeniden açı alıp saldırır.")]
+        [SerializeField] private float _reengageDistance = 30f;
+        [Tooltip("Kopma sırasındaki keskin dönüş çarpanı.")]
+        [SerializeField] private float _breakOffTurnMultiplier = 1.7f;
+        [Tooltip("Kopmanın yana değil yukarı tırmanış olma olasılığı.")]
+        [SerializeField, Range(0f, 1f)] private float _breakOffClimbChance = 0.35f;
         [SerializeField] private float _maxBankAngle = 60f;
         [SerializeField] private float _bankResponse = 4f;
         [SerializeField, Range(10f, 80f)] private float _maxClimbAngle = 40f;
@@ -164,6 +180,10 @@ namespace AirfixDogfighter.AI
         private float _waypointTimer;
         private Vector3 _fallVelocity;
         private float _fallTimer;
+        private bool _breakingOff;
+        private float _breakOffTimer;
+        private Vector3 _breakOffDir;
+        private float _playerDistance = float.MaxValue;
 
         private float _health;
         private float _respawnTimer;
@@ -310,6 +330,7 @@ namespace AirfixDogfighter.AI
             else if (_state == State.Attack && distanceSqr > _loseRange * _loseRange)
             {
                 _state = State.Patrol;
+                _breakingOff = false;
                 PickWaypoint();
             }
         }
@@ -318,8 +339,29 @@ namespace AirfixDogfighter.AI
         {
             if (_state == State.Attack && PlayerAvailable)
             {
+                Vector3 toPlayer = _playerTransform.position - position;
+                float distance = toPlayer.magnitude;
+                _playerDistance = distance;
+
+                if (_breakingOff)
+                {
+                    _breakOffTimer -= dt;
+                    bool done = _breakOffTimer <= 0f && (distance > _reengageDistance || _breakOffTimer <= -_breakOffTime);
+                    if (!done) return position + _breakOffDir * 50f;
+                    _breakingOff = false;   // yeterince açıldı: yeniden açı alıp saldır
+                }
+
+                // Kapanma hızı (pozitif = yaklaşıyor): kafa kafaya gelişte daha erken kır, oyuncuya hiç 15 m'den fazla sokulma
+                Vector3 playerVelocity = _playerRb != null ? _playerRb.linearVelocity : Vector3.zero;
+                float closing = distance > 0.01f ? Vector3.Dot(_forward * _speed - playerVelocity, toPlayer / distance) : 0f;
+                if (distance < _minEngageDistance + Mathf.Max(0f, closing) * _closingLookAhead)
+                {
+                    StartBreakOff(toPlayer);
+                    return position + _breakOffDir * 50f;
+                }
                 return GetLeadPoint(position);
             }
+            _playerDistance = float.MaxValue;
 
             _waypointTimer -= dt;
             if (_waypointTimer <= 0f || (_waypoint - position).sqrMagnitude < _waypointReachDistance * _waypointReachDistance)
@@ -327,6 +369,27 @@ namespace AirfixDogfighter.AI
                 PickWaypoint();
             }
             return _waypoint;
+        }
+
+        /// <summary>
+        /// Kopma (break-off): oyuncunun ters tarafına keskin yan dönüş (hafif tırmanışlı) ya da yukarı tırmanış.
+        /// Kuyruğa yapışıp çarpmak yerine açılır; _reengageDistance'tan uzaklaşınca yeniden saldırır.
+        /// </summary>
+        private void StartBreakOff(Vector3 toPlayer)
+        {
+            Vector3 flatForward = Flatten(_forward);
+            if (flatForward.sqrMagnitude < 0.0001f) flatForward = Vector3.forward;
+            flatForward.Normalize();
+            Vector3 right = Vector3.Cross(Vector3.up, flatForward).normalized;
+            float side = Vector3.Dot(toPlayer, right) >= 0f ? -1f : 1f;   // oyuncu sağdaysa sola kır
+
+            Vector3 dir = Random.value < _breakOffClimbChance
+                ? flatForward * 0.4f + right * (side * 0.4f) + Vector3.up * 0.85f   // tırmanarak kop
+                : right * side + Vector3.up * 0.25f + flatForward * 0.15f;           // keskin yan dönüş
+            _breakOffDir = dir.normalized;
+            _breakOffTimer = _breakOffTime;
+            _breakingOff = true;
+            _burstActive = false;   // kopma sırasında seri kesilir
         }
 
         private Vector3 GetLeadPoint(Vector3 from)
@@ -359,7 +422,7 @@ namespace AirfixDogfighter.AI
             bool avoiding = AvoidObstacles(position, ref desired);
             desired = ClampClimb(desired);
 
-            float turnRate = _turnRate * (avoiding ? _avoidTurnMultiplier : 1f);
+            float turnRate = _turnRate * (avoiding ? _avoidTurnMultiplier : (_breakingOff ? _breakOffTurnMultiplier : 1f));
             Vector3 newForward = ClampClimb(Vector3.RotateTowards(_forward, desired, turnRate * Mathf.Deg2Rad * dt, 0f));
 
             // Yatış: yatay dönüş hızına orantılı (sağa dönüş = sağa yatış = -Z).
@@ -369,6 +432,11 @@ namespace AirfixDogfighter.AI
             _forward = newForward;
 
             float targetSpeed = _state == State.Attack ? _attackSpeed : _patrolSpeed;
+            // Arkada yakın takipte oyuncudan biraz yavaş uç: mesafe kendiliğinden açılır, kuyruğa bindirme olmaz
+            if (_state == State.Attack && !_breakingOff && PlayerAvailable && _playerDistance < _minEngageDistance * 2f)
+            {
+                targetSpeed = Mathf.Max(_patrolSpeed * 0.8f, Mathf.Min(targetSpeed, _player.CurrentSpeed * 0.95f));
+            }
             _speed = Mathf.MoveTowards(_speed, targetSpeed, _acceleration * dt);
 
             Quaternion rotation = Quaternion.LookRotation(_forward, Vector3.up) * Quaternion.Euler(0f, 0f, _bank);
@@ -507,6 +575,8 @@ namespace AirfixDogfighter.AI
         private void Respawn()
         {
             _state = State.Patrol;
+            _breakingOff = false;
+            _playerDistance = float.MaxValue;
             _health = _maxHealth;
             _forward = _spawnRotation * Vector3.forward;
             _bank = 0f;

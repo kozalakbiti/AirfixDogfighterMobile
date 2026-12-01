@@ -398,7 +398,6 @@ namespace AirfixDogfighter.EditorTools
             var fx = fxGo.AddComponent<CombatFx>();
 
             var so = new SerializedObject(fx);
-            SetObjectField(so, "_particleMaterial", GetOrCreateMaterial("FxParticle", Color.white, ParticleUnlitShader));
             SetObjectField(so, "_debrisMaterial", GetOrCreateMaterial("FxDebris", Color.white, ParticleLitShader));
             so.ApplyModifiedPropertiesWithoutUndo();
         }

@@ -882,13 +882,637 @@ namespace AirfixDogfighter.EditorTools
             doors += "\n  Kayıp şişe prefab'ları: " + ReplaceMissingBottlePrefabs(scene);
             string pause = EnsurePauseMenu(scene);
             string paint = EnsurePlayerPaint(scene);
+            string lights = DisableFog() + " " + RebuildCeilingFills(scene) + " " + BrightenFarCorners(scene) + " " + RaisePostExposure(scene) + "\n  " + DisableThirdPartyLightScripts(scene) +
+                            "\n  " + StopLightPopping(scene) + "\n  " + ConsolidateLights(scene);
+            string speeds = ApplyFlightSpeeds(scene);
+            string shadows = LimitShadowCasters(scene);   // aydınlatma adımlarından SONRA: yeni kurulan ışıklar da kapsanır
 
             Undo.CollapseUndoOperations(undoGroup);
             EditorSceneManager.MarkSceneDirty(scene);
             bool saved = EditorSceneManager.SaveScene(scene, TargetScenePath, false);
             string build = RegisterBuildScenes();
-            Debug.Log("[Airfix] Savaş sahnesi güncellendi:" + doors + "\n  Duraklat: " + pause + "\n  Uçak boyası: " + paint + "\n  " + build +
+            string urp = ConfigureUrpLightLimits();
+            string instancing = EnableGpuInstancing();
+            Debug.Log("[Airfix] Savaş sahnesi güncellendi:" + doors + "\n  Duraklat: " + pause + "\n  Uçak boyası: " + paint +
+                      "\n  Aydınlatma: " + lights + "\n  Gölge: " + shadows + "\n  URP: " + urp + "\n  GPU Instancing: " + instancing +
+                      "\n  Hız: " + speeds + "\n  " + build +
                       "\n" + (saved ? "Kaydedildi: " + TargetScenePath : "KAYDEDİLEMEDİ: " + TargetScenePath));
+        }
+
+        // ---------------------------------------------------------------- Uzak köşe aydınlatması + mobil ışık limitleri
+
+        /// <summary>
+        /// Ortam ışığını aydınlık sıcak tona çeker (her çalıştırmada aynı değer; eskisinden açık, asla koyu değil) ve nokta/spot
+        /// ışıkları güçlendirir. Her artış tam olarak bir kez uygulanır, komutu tekrar çalıştırmak çarpmaz:
+        ///  • Konak/oda ışıkları: menzil ×1.4 (işaret: LightRangeMarkerName) + menzil ×1.2, şiddet ×1.5 (işaret: LightBoostMarkerName).
+        ///  • Dolgu ışıkları (Airfix_Lighting): durum adlarında tutulur — FillLight_ (hiç) → FillLightR_ (×1.4) → FillLightV2_ (tamamı);
+        ///    yeni kurulan dolgular doğrudan FillLightV2_ olarak tüm artışlarla oluşur.
+        /// Uçak/düşman/kara birimlerindeki ışıklara dokunulmaz.
+        /// </summary>
+        /// <summary>
+        /// Tavan dolgu ışıklarını (sıcak, gölgesiz, katların tümünde ~4.5 m ızgara) konak taramasıyla yeniden kurar; yeni dolgular
+        /// tüm artışlarla oluşur. Konağın kendi ışıklarına yapılan tek seferlik artışlar işaret objeleriyle korunduğu için katlanmaz.
+        /// </summary>
+        private static string RebuildCeilingFills(Scene scene)
+        {
+            GameObject mansionGo = FindSceneRoot(scene, MansionRootName);
+            if (mansionGo == null || !TryGetRendererBounds(mansionGo.transform, out _))
+                return "(tavan dolgu ışıkları: " + MansionRootName + " yok, atlandı)";
+            return RebuildLighting(scene, mansionGo.transform);
+        }
+
+        /// <summary>Sis açıksa (paket sahnesinin koyu/yeşilimsi sisi uzak odaları karartır) kapatır; aydınlatma kurulumundan ÖNCE çağrılır.</summary>
+        private static string DisableFog()
+        {
+            string info = RenderSettings.fog
+                ? "Sis AÇIKTI (renk " + RenderSettings.fogColor + ", mod " + RenderSettings.fogMode + ") → kapatıldı."
+                : "Sis zaten kapalıydı.";
+            RenderSettings.fog = false;
+            return info;
+        }
+
+        /// <summary>
+        /// Sahnedeki tüm Volume profillerinde ColorAdjustments varsa Post Exposure'ı en az +0.35 yapar (yalnızca yükseltir).
+        /// Konak aydınlatması yeniden kurulduğunda kendi Global Volume'umuz zaten PostExposure ile oluşur; bu adım diğer profilleri de kapsar.
+        /// </summary>
+        private static string RaisePostExposure(Scene scene)
+        {
+            var profiles = new HashSet<VolumeProfile>();
+            var changed = new List<string>();
+            foreach (GameObject root in scene.GetRootGameObjects())
+            {
+                foreach (Volume v in root.GetComponentsInChildren<Volume>(true))
+                {
+                    VolumeProfile p = v.sharedProfile;
+                    if (p == null || !profiles.Add(p)) continue;
+                    if (!p.TryGet(out ColorAdjustments color)) continue;
+                    if (color.postExposure.overrideState && color.postExposure.value >= PostExposure) continue;
+                    Undo.RecordObject(color, "Post Exposure");
+                    color.active = true;
+                    color.postExposure.Override(PostExposure);
+                    EditorUtility.SetDirty(color);
+                    EditorUtility.SetDirty(p);
+                    changed.Add(p.name);
+                }
+            }
+            return "Post Exposure +" + PostExposure + ": " + (changed.Count > 0 ? string.Join(", ", changed) : "değişiklik gerekmedi") +
+                   " (" + profiles.Count + " profil tarandı).";
+        }
+
+        private static string BrightenFarCorners(Scene scene)
+        {
+            RenderSettings.fog = false;
+
+            RenderSettings.ambientMode = AmbientMode.Flat;
+            RenderSettings.ambientLight = AmbientColor;
+            RenderSettings.ambientIntensity = AmbientIntensity;
+
+            bool rangeDone = FindSceneRoot(scene, LightRangeMarkerName) != null;
+            bool boostDone = FindSceneRoot(scene, LightBoostMarkerName) != null;
+            int mansion = 0, fills = 0, raised = 0;
+            foreach (GameObject root in scene.GetRootGameObjects())
+            {
+                string n = root.name;
+                if (n == PlayerName || n == EnemiesName || n == GroundUnitsName || n == WingUnitsName) continue;
+                bool lightingRoot = n == LightingRootName;
+                foreach (Light light in root.GetComponentsInChildren<Light>(true))
+                {
+                    if (light.type != LightType.Point && light.type != LightType.Spot) continue;
+
+                    // Alt sınır (her çalıştırmada, yalnızca yükseltir): şiddet ≥ 3, menzil ≥ 22
+                    if (light.intensity < MinLocalLightIntensity || light.range < MinLocalLightRange)
+                    {
+                        Undo.RecordObject(light, "Light Minimums");
+                        light.intensity = Mathf.Max(light.intensity, MinLocalLightIntensity);
+                        light.range = Mathf.Max(light.range, MinLocalLightRange);
+                        raised++;
+                    }
+
+                    if (lightingRoot)
+                    {
+                        string ln = light.name;
+                        float range;
+                        string suffix;
+                        if (ln.StartsWith(FillLightPrefix)) continue;   // FillLightV2_: zaten tüm artışlarla
+                        if (ln.StartsWith(PartialFillLightPrefix))
+                        {
+                            range = BrightRangeBoost;
+                            suffix = ln.Substring(PartialFillLightPrefix.Length);
+                        }
+                        else if (ln.StartsWith(OldFillLightPrefix))
+                        {
+                            range = LightRangeBoost * BrightRangeBoost;
+                            suffix = ln.Substring(OldFillLightPrefix.Length);
+                        }
+                        else continue;
+                        Undo.RecordObject(light, "Fill Light Boost");
+                        light.range *= range;
+                        light.intensity *= BrightIntensityBoost;
+                        Undo.RecordObject(light.gameObject, "Fill Light Rename");
+                        light.gameObject.name = FillLightPrefix + suffix;
+                        fills++;
+                        continue;
+                    }
+
+                    if (rangeDone && boostDone) continue;
+                    Undo.RecordObject(light, "Mansion Light Boost");
+                    if (!rangeDone) light.range *= LightRangeBoost;
+                    if (!boostDone)
+                    {
+                        light.range *= BrightRangeBoost;
+                        light.intensity *= BrightIntensityBoost;
+                    }
+                    mansion++;
+                }
+            }
+            if (!rangeDone) CreateMarker(scene, LightRangeMarkerName);
+            if (!boostDone) CreateMarker(scene, LightBoostMarkerName);
+
+            string mansionInfo = rangeDone && boostDone
+                ? "konak/oda ışıkları daha önce güçlendirilmişti"
+                : mansion + " konak/oda ışığı" + (rangeDone ? "" : " menzil ×1.4,") + " menzil ×1.2 + şiddet ×1.5";
+            return "Ortam Flat " + AmbientColor + " ×" + AmbientIntensity + "; " + mansionInfo + "; " + fills + " eski dolgu yükseltildi; " +
+                   raised + " ışık alt sınıra (şiddet " + MinLocalLightIntensity + ", menzil " + MinLocalLightRange + ") çekildi.";
+        }
+
+        // Işığı mesafeye göre kapatıp açan üçüncü parti script'lerin tür adında geçen sözcükler
+        private static readonly string[] LightToggleScriptWords = { "fade", "cull", "distance", "proximity", "lightlod", "lodlight" };
+
+        /// <summary>
+        /// Uzaktaki lambaların "yaklaşınca yanıp uzaklaşınca sönmesini" önler. Mekân nokta/spot ışıkları ve tüm üst objeleri için:
+        ///  • LODGroup: kapatılmaz (kapatmak tüm LOD seviyelerini üst üste çizer) — son seviyenin culling eşiği 0 yapılır, lamba
+        ///    gövdesi/ampulü hiçbir mesafede kaybolmaz. (LODGroup yalnızca Renderer'ları gizler; Light bileşenini kendisi kapatmaz.)
+        ///  • Tür adında fade / cull / distance / proximity geçen paket script'leri devre dışı (AirfixDogfighter hariç).
+        ///  • Light.enabled = true; Render Mode = Auto, avize/sarkıt lambalarda ForcePixel (Important) — sıralamada ilk onlar.
+        /// Uçak/düşman/kara birimlerindeki ışıklara dokunulmaz.
+        /// </summary>
+        private static string StopLightPopping(Scene scene)
+        {
+            var lodGroups = new HashSet<LODGroup>();
+            var scripts = new HashSet<MonoBehaviour>();
+            var scriptNames = new List<string>();
+            int enabled = 0, activated = 0, pixel = 0, auto = 0, lodFixed = 0;
+
+            foreach (GameObject root in scene.GetRootGameObjects())
+            {
+                string n = root.name;
+                if (n == PlayerName || n == EnemiesName || n == GroundUnitsName || n == WingUnitsName) continue;
+                foreach (Light light in root.GetComponentsInChildren<Light>(true))
+                {
+                    if (light.type != LightType.Point && light.type != LightType.Spot) continue;
+
+                    // Işık objesi + tüm üst objeler: LODGroup ve mesafe script'leri
+                    for (Transform t = light.transform; t != null; t = t.parent)
+                    {
+                        foreach (LODGroup g in t.GetComponents<LODGroup>()) lodGroups.Add(g);
+                        foreach (MonoBehaviour mb in t.GetComponents<MonoBehaviour>())
+                        {
+                            if (mb == null || !mb.enabled || scripts.Contains(mb)) continue;
+                            System.Type type = mb.GetType();
+                            if (type.Namespace != null && type.Namespace.StartsWith("AirfixDogfighter")) continue;
+                            string tn = type.Name.ToLowerInvariant();
+                            bool match = false;
+                            foreach (string w in LightToggleScriptWords) match |= tn.Contains(w);
+                            if (!match) continue;
+                            scripts.Add(mb);
+                            Undo.RecordObject(mb, "Disable Light Toggle Script");
+                            mb.enabled = false;
+                            scriptNames.Add(t.name + "/" + type.Name);
+                        }
+                    }
+
+                    if (light.name.EndsWith(MergedOffSuffix)) continue;   // birleştirmede bilerek kapatılan fazlalık ampul
+
+                    // Lamba objesi kapalıysa aç (üst objeleri açılmaz: gizlenmiş kopya oda/mobilya geri gelmesin)
+                    Transform parent = light.transform.parent;
+                    if (!light.gameObject.activeSelf && (parent == null || parent.gameObject.activeInHierarchy))
+                    {
+                        Undo.RecordObject(light.gameObject, "Activate Lamp");
+                        light.gameObject.SetActive(true);
+                        activated++;
+                    }
+
+                    Undo.RecordObject(light, "Light Always On");
+                    if (!light.enabled)
+                    {
+                        light.enabled = true;
+                        enabled++;
+                    }
+                    if (NameHas(light.transform, ChandelierWords))
+                    {
+                        light.renderMode = LightRenderMode.ForcePixel;
+                        pixel++;
+                    }
+                    else
+                    {
+                        light.renderMode = LightRenderMode.Auto;
+                        auto++;
+                    }
+                }
+            }
+
+            foreach (LODGroup g in lodGroups)
+            {
+                LOD[] lods = g.GetLODs();
+                if (lods.Length == 0) continue;
+                int last = lods.Length - 1;
+                if (lods[last].screenRelativeTransitionHeight <= 0f) continue;
+                Undo.RecordObject(g, "LOD Never Cull");
+                lods[last].screenRelativeTransitionHeight = 0f;   // culling %0: en düşük ayrıntı seviyesi hiç kaybolmaz
+                g.SetLODs(lods);
+                lodFixed++;
+            }
+
+            return "Işık sönmesi: " + activated + " kapalı lamba objesi aktif, " + enabled + " kapalı Light açıldı; Render Mode Auto " + auto + ", ForcePixel (avize) " + pixel + "; " +
+                   lodGroups.Count + " LODGroup bulundu, " + lodFixed + " tanesinde culling %0 yapıldı; " +
+                   (scriptNames.Count > 0 ? "kapatılan script'ler: " + string.Join(", ", scriptNames) : "mesafe/fade script'i bulunmadı") + ".";
+        }
+
+        // ---------------------------------------------------------------- Üçüncü parti ışık script'leri
+
+        private static readonly System.Text.RegularExpressions.Regex LightUseRegex =
+            new System.Text.RegularExpressions.Regex(@"\bLight\b|\.intensity\b");
+        private static readonly System.Text.RegularExpressions.Regex LightControlRegex =
+            new System.Text.RegularExpressions.Regex(@"intensity|\.range\b|\.enabled\b|SetActive|[Cc]ull|[Dd]istance");
+
+        /// <summary>
+        /// Sahnedeki, kaynağı Assets/_Game DIŞINDA olan (malikane vb. paketlerden gelen) tüm MonoBehaviour'ları tarar; kaynak kodunda
+        /// Light bileşenini kullanıp (Light / .intensity) onu değiştiren (intensity, range, enabled, SetActive, cull, distance) olanları
+        /// devre dışı bırakır. Unity paketleri (Packages/: TMP, URP, UI…) ve kendi script'lerimiz taranmaz. Kaynak her tür için bir kez okunur.
+        /// Not: Light'a hiç dokunmayan paket script'leri (ör. Random.Range kullanan kapı/dekor script'i) bilerek kapatılmaz.
+        /// </summary>
+        private static string DisableThirdPartyLightScripts(Scene scene)
+        {
+            var verdict = new Dictionary<MonoScript, bool>();
+            var types = new List<string>();
+            int disabled = 0;
+            foreach (GameObject root in scene.GetRootGameObjects())
+            {
+                foreach (MonoBehaviour mb in root.GetComponentsInChildren<MonoBehaviour>(true))
+                {
+                    if (mb == null || !mb.enabled) continue;   // null = eksik script
+                    MonoScript ms = MonoScript.FromMonoBehaviour(mb);
+                    if (ms == null) continue;
+                    if (!verdict.TryGetValue(ms, out bool kill))
+                    {
+                        string path = AssetDatabase.GetAssetPath(ms);
+                        string src = ms.text;
+                        kill = path.StartsWith("Assets/") && !path.StartsWith("Assets/_Game/") && !string.IsNullOrEmpty(src) &&
+                               LightUseRegex.IsMatch(src) && LightControlRegex.IsMatch(src);
+                        verdict[ms] = kill;
+                        if (kill) types.Add(ms.name + " (" + path + ")");
+                    }
+                    if (!kill) continue;
+                    Undo.RecordObject(mb, "Disable Third-Party Light Script");
+                    mb.enabled = false;
+                    disabled++;
+                }
+            }
+            return "Üçüncü parti ışık script'leri: " + (disabled > 0
+                ? disabled + " bileşen kapatıldı → " + string.Join(", ", types)
+                : "Light'ı değiştiren paket script'i bulunmadı") + ".";
+        }
+
+        // ---------------------------------------------------------------- Mobil ışık bütçesi (≤ 23 etkin nokta/spot)
+
+        private const int MaxActiveLocalLights = 23;    // URP mobil görünür ek ışık sınırı 32; güneş + pay bırakılır
+        private const int MinFillLights = 6;
+        private const float LampMergeRadius = 40f;      // ≈ 4 m (oyuncak ölçeği ×10): aynı avizenin ampulleri / aynı köşenin lambaları
+        private const string MergedOffSuffix = " [birlesti]";
+        private const string MergeHostSuffix = " [birlesik]";
+
+        /// <summary>
+        /// Etkin mekân ışığı sayısını ≤ 23'e indirir: önce en yakın tavan dolgularını (en az 6 kalana dek) ağırlıklı orta noktada
+        /// birleştirir (menzil + şiddet büyür, fazlası silinir), sonra 4 m içindeki yakın lambaları (ör. avize ampulleri) en güçlüsünde
+        /// toplar (diğerleri kapatılıp " [birlesti]" ile işaretlenir; StopLightPopping bunları tekrar açmaz). Gerekirse kalan dolgular da
+        /// birleştirilir. Dolgular her çalıştırmada taze kurulduğu için tekrar çalıştırmak güvenlidir.
+        /// </summary>
+        private static string ConsolidateLights(Scene scene)
+        {
+            var lamps = new List<Light>();
+            var fills = new List<Light>();
+            foreach (GameObject root in scene.GetRootGameObjects())
+            {
+                string n = root.name;
+                if (n == PlayerName || n == EnemiesName || n == GroundUnitsName || n == WingUnitsName) continue;
+                bool lightingRoot = n == LightingRootName;
+                foreach (Light l in root.GetComponentsInChildren<Light>(true))
+                {
+                    if (l.type != LightType.Point && l.type != LightType.Spot) continue;
+                    if (!l.enabled || !l.gameObject.activeInHierarchy) continue;
+                    if (lightingRoot && l.name.StartsWith(FillLightPrefix)) fills.Add(l);
+                    else lamps.Add(l);
+                }
+            }
+
+            int before = lamps.Count + fills.Count;
+            int fillMerges = 0, lampMerges = 0;
+            while (lamps.Count + fills.Count > MaxActiveLocalLights && fills.Count > MinFillLights)
+            {
+                MergeClosestFills(fills);
+                fillMerges++;
+            }
+            while (lamps.Count + fills.Count > MaxActiveLocalLights && MergeClosestLamps(lamps, LampMergeRadius)) lampMerges++;
+            while (lamps.Count + fills.Count > MaxActiveLocalLights && fills.Count > 0)
+            {
+                if (fills.Count == 1)
+                {
+                    Undo.DestroyObjectImmediate(fills[0].gameObject);
+                    fills.Clear();
+                }
+                else MergeClosestFills(fills);
+                fillMerges++;
+            }
+
+            int after = lamps.Count + fills.Count;
+            return "Işık bütçesi: " + before + " → " + after + " etkin nokta/spot (" + lamps.Count + " lamba, " + fills.Count + " dolgu); " +
+                   fillMerges + " dolgu + " + lampMerges + " yakın lamba birleştirildi" +
+                   (after > MaxActiveLocalLights ? " — UYARI: hâlâ " + MaxActiveLocalLights + " üstü (birbirinden 4 m'den uzak lambalar birleştirilmedi)." : ".");
+        }
+
+        private static bool FindClosestPair(List<Light> lights, out int a, out int b, out float distance)
+        {
+            a = b = -1;
+            distance = float.MaxValue;
+            for (int i = 0; i < lights.Count; i++)
+            {
+                for (int j = i + 1; j < lights.Count; j++)
+                {
+                    float d = Vector3.Distance(lights[i].transform.position, lights[j].transform.position);
+                    if (d >= distance) continue;
+                    distance = d;
+                    a = i;
+                    b = j;
+                }
+            }
+            return a >= 0;
+        }
+
+        private static void MergeClosestFills(List<Light> fills)
+        {
+            if (!FindClosestPair(fills, out int i, out int j, out float d)) return;
+            Light keep = fills[i], drop = fills[j];
+            float wk = Mathf.Max(0.01f, keep.intensity), wd = Mathf.Max(0.01f, drop.intensity);
+            Vector3 pos = (keep.transform.position * wk + drop.transform.position * wd) / (wk + wd);
+            Undo.RecordObject(keep.transform, "Merge Fill Light");
+            Undo.RecordObject(keep, "Merge Fill Light");
+            keep.transform.position = pos;
+            keep.range = Mathf.Max(keep.range, drop.range) + d * 0.5f;     // iki eski alanı da kapsasın
+            keep.intensity = Mathf.Max(keep.intensity, drop.intensity) * 1.2f;
+            Undo.DestroyObjectImmediate(drop.gameObject);
+            fills.RemoveAt(j);
+        }
+
+        private static bool MergeClosestLamps(List<Light> lamps, float maxDistance)
+        {
+            if (!FindClosestPair(lamps, out int i, out int j, out float d) || d > maxDistance) return false;
+            Light host = lamps[i].intensity >= lamps[j].intensity ? lamps[i] : lamps[j];
+            Light other = host == lamps[i] ? lamps[j] : lamps[i];
+            Undo.RecordObject(host, "Merge Lamp Light");
+            host.range = Mathf.Max(host.range, other.range + d);
+            host.intensity = Mathf.Max(host.intensity, other.intensity) + 0.5f * Mathf.Min(host.intensity, other.intensity);
+            if (!host.name.EndsWith(MergeHostSuffix))
+            {
+                Undo.RecordObject(host.gameObject, "Merge Lamp Rename");
+                host.gameObject.name += MergeHostSuffix;
+            }
+            Undo.RecordObject(other, "Merge Lamp Light");
+            other.enabled = false;   // lamba gövdesi/ampul mesh'i görünür kalır, yalnızca fazla Light kapanır
+            Undo.RecordObject(other.gameObject, "Merge Lamp Rename");
+            other.gameObject.name += MergedOffSuffix;
+            lamps.Remove(other);
+            return true;
+        }
+
+        private static void CreateMarker(Scene scene, string name)
+        {
+            var marker = new GameObject(name) { tag = "EditorOnly" };
+            SceneManager.MoveGameObjectToScene(marker, scene);
+            Undo.RegisterCreatedObjectUndo(marker, "Airfix Marker");
+        }
+
+        private static readonly string[] KnownUrpAssetPaths = { "Assets/Settings/Mobile_RPAsset.asset", "Assets/Settings/PC_RPAsset.asset" };
+
+        /// <summary>
+        /// Mobile_RPAsset, PC_RPAsset ve etkin tüm URP asset'leri (Graphics varsayılanı + her kalite seviyesi):
+        /// HDR açık, Render Scale ≥ 1.0, ana ışık gölgesi açık, Shadow Distance ≥ 100, Additional Lights Per Pixel ve
+        /// Per Object Limit = 8. Yalnızca YUKARI çeker — hiçbir değer düşürülmez (ör. PC'nin gölge çözünürlüğü, MSAA vb. olduğu gibi kalır).
+        /// Asset değişikliği kullanıcı isteğiyle bu komuttan yapılır.
+        /// </summary>
+        private static string ConfigureUrpLightLimits()
+        {
+            var assets = new List<UniversalRenderPipelineAsset>();
+            foreach (string path in KnownUrpAssetPaths) AddUrp(assets, AssetDatabase.LoadAssetAtPath<UniversalRenderPipelineAsset>(path));
+            // Projedeki (Assets altındaki) diğer tüm URP asset'leri
+            foreach (string guid in AssetDatabase.FindAssets("t:UniversalRenderPipelineAsset", new[] { "Assets" }))
+            {
+                AddUrp(assets, AssetDatabase.LoadAssetAtPath<UniversalRenderPipelineAsset>(AssetDatabase.GUIDToAssetPath(guid)));
+            }
+            AddUrp(assets, GraphicsSettings.defaultRenderPipeline);
+            AddUrp(assets, QualitySettings.renderPipeline);
+            for (int i = 0; i < QualitySettings.names.Length; i++) AddUrp(assets, QualitySettings.GetRenderPipelineAssetAt(i));
+            if (assets.Count == 0) return "URP asset bulunamadı.";
+
+            var report = new List<string>();
+            foreach (UniversalRenderPipelineAsset urp in assets)
+            {
+                // SerializedObject: URP sürümüne göre bazı özelliklerin (ör. supportsMainLightShadows) setter'ı internal
+                var so = new SerializedObject(urp);
+                var changes = new List<string>();
+                RaiseBool(so, "m_SupportsHDR", "HDR", changes);
+                RaiseFloat(so, "m_RenderScale", 1f, "Render Scale", changes);
+                RaiseBool(so, "m_MainLightShadowsSupported", "Gölge", changes);
+                RaiseFloat(so, "m_ShadowDistance", 100f, "Shadow Distance", changes);
+                RaiseInt(so, "m_AdditionalLightsPerObjectLimit", 8, "Per Object Limit", changes);
+                RaiseInt(so, "m_MSAA", 4, "MSAA", changes);   // 1 = kapalı, 2/4/8 = örnek sayısı
+                SetBoolProp(so, "m_AdditionalLightShadowsSupported", false, "Ek ışık gölgesi kapalı", changes);   // mobil: nokta/spot gölgesi yok
+                SerializedProperty mode = so.FindProperty("m_AdditionalLightsRenderingMode");
+                if (mode != null && mode.intValue != (int)LightRenderingMode.PerPixel)
+                {
+                    mode.intValue = (int)LightRenderingMode.PerPixel;   // kapalı / vertex → piksel başına
+                    changes.Add("Additional Lights Per Pixel");
+                }
+                if (so.ApplyModifiedProperties()) EditorUtility.SetDirty(urp);
+                report.Add(urp.name + ": " + (changes.Count > 0 ? string.Join(", ", changes) : "zaten uygun"));
+            }
+            report.Add(SetRenderersForwardPlus(assets));
+            AssetDatabase.SaveAssets();
+            return "HDR, Render Scale 1.0, MSAA 4x, ana gölge (100), ek ışıklar Per Pixel/8 gölgesiz → " + string.Join(" | ", report);
+        }
+
+        private static readonly string[] KnownRendererPaths = { "Assets/Settings/Mobile_Renderer.asset", "Assets/Settings/PC_Renderer.asset" };
+
+        /// <summary>
+        /// Mobile_Renderer, PC_Renderer ve URP asset'lerinin kullandığı tüm Universal Renderer'lar: Rendering Path = Forward+.
+        /// Asıl "uzaklaşınca sönen ışık" nedeni: Forward'da her mesh yalnızca en önemli N (≤ 8) ışığı alır; büyük zemin/duvar
+        /// mesh'lerinde uzaktaki ışıklar listeden düşer ve yaklaşınca geri gelir. Forward+ nesne başına sınır olmadan küme
+        /// (cluster) bazlı çizer. (Editörde PC_RPAsset/PC_Renderer kullanıldığı için ikisi de ayarlanır.)
+        /// </summary>
+        private static string SetRenderersForwardPlus(List<UniversalRenderPipelineAsset> assets)
+        {
+            var renderers = new List<UniversalRendererData>();
+            foreach (string path in KnownRendererPaths)
+            {
+                var direct = AssetDatabase.LoadAssetAtPath<UniversalRendererData>(path);
+                if (direct != null && !renderers.Contains(direct)) renderers.Add(direct);
+            }
+            foreach (UniversalRenderPipelineAsset urp in assets)
+            {
+                SerializedProperty list = new SerializedObject(urp).FindProperty("m_RendererDataList");
+                for (int i = 0; list != null && i < list.arraySize; i++)
+                {
+                    if (list.GetArrayElementAtIndex(i).objectReferenceValue is UniversalRendererData r && !renderers.Contains(r)) renderers.Add(r);
+                }
+            }
+            if (renderers.Count == 0) return "Universal Renderer bulunamadı";
+
+            var names = new List<string>();
+            foreach (UniversalRendererData r in renderers)
+            {
+                if (r.renderingMode == UnityEngine.Rendering.Universal.RenderingMode.ForwardPlus)
+                {
+                    names.Add(r.name + ": zaten Forward+");
+                    continue;
+                }
+                Undo.RecordObject(r, "Forward+");
+                string old = r.renderingMode.ToString();
+                r.renderingMode = UnityEngine.Rendering.Universal.RenderingMode.ForwardPlus;
+                EditorUtility.SetDirty(r);
+                names.Add(r.name + ": " + old + " → Forward+");
+            }
+            return string.Join(", ", names);
+        }
+
+        // ---------------------------------------------------------------- Mobil 60 FPS: gölge + GPU instancing
+
+        /// <summary>
+        /// Mekân nokta/spot ışıklarının parlaklık ve menziline DOKUNMADAN yalnızca gölgelerini kapatır (LightShadows.None);
+        /// gölge üreten tek ışık = en güçlü aktif yönlü ışık (ana ışık). Diğer yönlü ışıklar da gölgesiz olur.
+        /// Ana ışığın gölgesi oyunda Grafik Kalitesi'ne göre açılıp kapanır (Düşük = kapalı). Tekrar çalıştırmak güvenlidir.
+        /// </summary>
+        private static string LimitShadowCasters(Scene scene)
+        {
+            var lights = new List<Light>();
+            foreach (GameObject root in scene.GetRootGameObjects()) lights.AddRange(root.GetComponentsInChildren<Light>(true));
+
+            Light main = RenderSettings.sun;
+            if (main == null || main.type != LightType.Directional || !main.gameObject.scene.Equals(scene))
+            {
+                main = null;
+                foreach (Light l in lights)
+                {
+                    if (l.type != LightType.Directional || !l.isActiveAndEnabled) continue;
+                    if (main == null || l.intensity > main.intensity) main = l;
+                }
+            }
+
+            int local = 0, directional = 0;
+            foreach (Light l in lights)
+            {
+                if (l == main || l.shadows == LightShadows.None) continue;
+                Undo.RecordObject(l, "Işık gölgesi kapat");
+                l.shadows = LightShadows.None;
+                EditorUtility.SetDirty(l);
+                if (l.type == LightType.Directional) directional++;
+                else local++;
+            }
+            return local + " nokta/spot ışığın gölgesi kapatıldı (parlaklık/menzil aynı), " + directional + " ek yönlü ışık gölgesiz; " +
+                   (main != null ? "tek gölgeli ışık: '" + main.name + "' (" + main.shadows + ")" : "yönlü ana ışık yok");
+        }
+
+        /// <summary>
+        /// Assets altındaki tüm URP Lit / Simple Lit / Complex Lit materyallerde GPU Instancing'i açar (tekrar eden malikane
+        /// objeleri tek çağrıda çizilebilsin). Not: SRP Batcher açıkken uyumlu shader'larda öncelik SRP Batcher'dadır;
+        /// instancing, SRP Batcher dışı kalan (ör. MaterialPropertyBlock kullanan) çizimlerde devreye girer.
+        /// </summary>
+        private static string EnableGpuInstancing()
+        {
+            int changed = 0, total = 0;
+            foreach (string guid in AssetDatabase.FindAssets("t:Material", new[] { "Assets" }))
+            {
+                string path = AssetDatabase.GUIDToAssetPath(guid);
+                var mat = AssetDatabase.LoadAssetAtPath<Material>(path);
+                if (mat == null || mat.shader == null) continue;
+                string shader = mat.shader.name;
+                if (shader != "Universal Render Pipeline/Lit" && shader != "Universal Render Pipeline/Simple Lit" &&
+                    shader != "Universal Render Pipeline/Complex Lit") continue;
+                total++;
+                if (mat.enableInstancing) continue;
+                mat.enableInstancing = true;
+                EditorUtility.SetDirty(mat);
+                changed++;
+            }
+            if (changed > 0) AssetDatabase.SaveAssets();
+            return changed + " / " + total + " URP Lit materyalde açıldı" + (changed == 0 && total > 0 ? " (zaten açık)" : "");
+        }
+
+        private static void SetBoolProp(SerializedObject so, string prop, bool value, string label, List<string> changes)
+        {
+            SerializedProperty p = so.FindProperty(prop);
+            if (p == null || p.boolValue == value) return;
+            p.boolValue = value;
+            changes.Add(label);
+        }
+
+        private static void RaiseBool(SerializedObject so, string prop, string label, List<string> changes)
+        {
+            SerializedProperty p = so.FindProperty(prop);
+            if (p == null || p.boolValue) return;
+            p.boolValue = true;
+            changes.Add(label + " açıldı");
+        }
+
+        private static void RaiseFloat(SerializedObject so, string prop, float min, string label, List<string> changes)
+        {
+            SerializedProperty p = so.FindProperty(prop);
+            if (p == null || p.floatValue >= min) return;
+            changes.Add(label + " " + p.floatValue + " → " + min);
+            p.floatValue = min;
+        }
+
+        private static void RaiseInt(SerializedObject so, string prop, int min, string label, List<string> changes)
+        {
+            SerializedProperty p = so.FindProperty(prop);
+            if (p == null || p.intValue >= min) return;
+            changes.Add(label + " " + p.intValue + " → " + min);
+            p.intValue = min;
+        }
+
+        private static void AddUrp(List<UniversalRenderPipelineAsset> list, RenderPipelineAsset asset)
+        {
+            if (asset is UniversalRenderPipelineAsset urp && !list.Contains(urp)) list.Add(urp);
+        }
+
+        /// <summary>
+        /// Sahnedeki kayıtlı hızları yeni dengeye çeker (mutlak değer → tekrar çalıştırmak güvenli): oyuncu seyir ≈ 52 km/h
+        /// (14.5 m/s), turbo 25, fren 7.3, alt sınır 5.3; düşman devriye 10.5, saldırı 16 (hepsi eskinin ×0.66'sı).
+        /// </summary>
+        private static string ApplyFlightSpeeds(Scene scene)
+        {
+            int players = 0, enemies = 0;
+            foreach (GameObject root in scene.GetRootGameObjects())
+            {
+                foreach (AirfixDogfighter.Flight.AircraftController a in root.GetComponentsInChildren<AirfixDogfighter.Flight.AircraftController>(true))
+                {
+                    var so = new SerializedObject(a);
+                    so.FindProperty("_cruiseSpeed").floatValue = 14.5f;
+                    so.FindProperty("_boostSpeed").floatValue = 25f;
+                    so.FindProperty("_brakeSpeed").floatValue = 7.3f;
+                    so.FindProperty("_minSpeed").floatValue = 5.3f;
+                    so.ApplyModifiedProperties();
+                    players++;
+                }
+                foreach (AirfixDogfighter.AI.EnemyFighterAI e in root.GetComponentsInChildren<AirfixDogfighter.AI.EnemyFighterAI>(true))
+                {
+                    var so = new SerializedObject(e);
+                    so.FindProperty("_patrolSpeed").floatValue = 10.5f;
+                    so.FindProperty("_attackSpeed").floatValue = 16f;
+                    so.FindProperty("_turnRate").floatValue = 65f;   // 85 → 65: daha yumuşak takip, oyuncuya karşı saldırı fırsatı
+                    so.ApplyModifiedProperties();
+                    enemies++;
+                }
+            }
+            return "oyuncu seyir 14.5 m/s (≈52 km/h), turbo 25, fren 7.3 → " + players + " uçak; düşman devriye 10.5 / saldırı 16 / dönüş 65°/sn → " + enemies + " uçak.";
         }
 
         // ---------------------------------------------------------------- Banyo: kapısız giriş + sabit boyutlu tavan

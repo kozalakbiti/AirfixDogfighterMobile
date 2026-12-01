@@ -1,6 +1,7 @@
 using System;
 using AirfixDogfighter.AI;
 using AirfixDogfighter.Combat;
+using AirfixDogfighter.UI;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 
@@ -112,6 +113,73 @@ namespace AirfixDogfighter.Core
             StageTotal = CountLeft(false);
             Evaluate(true);
             Notify(Title);
+
+            CacheVenueLights();
+        }
+
+        // ---------------------------------------------------------------- Mekân ışığı koruması
+        // (Yeni dosya açmamak için savaş sahnesinde her zaman bulunan bu yöneticide.) Başlangıçta etkin olan mekân nokta/spot
+        // ışıklarının şiddet ve menzili kaydedilir; LateUpdate'te herhangi bir paket script'i onları kapatsa ya da kıssa bile
+        // enabled = true ve kayıtlı değerlerin altına düşmeme garanti edilir. Allocation yok (diziler Start'ta bir kez).
+
+        [Header("Mekân ışığı koruması")]
+        [Tooltip("Malikane lambaları uzaklaşınca sönmesin: kapatılsa / kısılsa bile her karede geri getirilir.")]
+        [SerializeField] private bool _lockVenueLights = true;
+        [SerializeField] private string[] _unitRootNames = { "PlayerPlane", "Enemies", "GroundUnits", "WingUnits" };
+
+        private Light[] _venueLights = Array.Empty<Light>();
+        private float[] _venueIntensity = Array.Empty<float>();
+        private float[] _venueRange = Array.Empty<float>();
+
+        private void CacheVenueLights()
+        {
+            if (!_lockVenueLights) return;
+            Light[] all = FindObjectsByType<Light>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
+            int count = 0;
+            for (int i = 0; i < all.Length; i++)
+            {
+                if (IsVenueLight(all[i])) all[count++] = all[i];   // yerinde süz
+            }
+            _venueLights = new Light[count];
+            _venueIntensity = new float[count];
+            _venueRange = new float[count];
+            for (int i = 0; i < count; i++)
+            {
+                _venueLights[i] = all[i];
+                _venueIntensity[i] = all[i].intensity;
+                _venueRange[i] = all[i].range;
+            }
+        }
+
+        // Oyuncu / düşman / mermi / efekt ışıkları hariç: yalnızca etkin, fizik gövdesi olmayan, birim kökü altında olmayan nokta/spot
+        private bool IsVenueLight(Light light)
+        {
+            // Düşük grafik kalitesinde geçici kapatılan ikincil ışıklar da mekân ışığıdır (Orta/Yüksek'e geçince korunur)
+            if (light == null || (!light.enabled && !GraphicsQualityApplier.IsLightSuppressed(light))) return false;
+            if (light.type != LightType.Point && light.type != LightType.Spot) return false;
+            if (light.GetComponentInParent<Rigidbody>(true) != null) return false;
+            string rootName = light.transform.root.name;
+            for (int i = 0; i < _unitRootNames.Length; i++)
+            {
+                if (rootName == _unitRootNames[i]) return false;
+            }
+            return true;
+        }
+
+        private void LateUpdate()
+        {
+            for (int i = 0; i < _venueLights.Length; i++)
+            {
+                Light light = _venueLights[i];
+                if (light == null) continue;
+                if (!light.enabled)
+                {
+                    if (GraphicsQualityApplier.IsLightSuppressed(light)) continue;   // Düşük kalite: bilerek kapalı
+                    light.enabled = true;
+                }
+                if (light.intensity < _venueIntensity[i]) light.intensity = _venueIntensity[i];
+                if (light.range < _venueRange[i]) light.range = _venueRange[i];
+            }
         }
 
         private Tracked Track(ITargetable target, GameObject go)

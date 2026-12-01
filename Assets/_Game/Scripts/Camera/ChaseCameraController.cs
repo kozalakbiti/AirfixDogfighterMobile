@@ -1,3 +1,4 @@
+using AirfixDogfighter.Combat;
 using AirfixDogfighter.Flight;
 using UnityEngine;
 
@@ -43,6 +44,13 @@ namespace AirfixDogfighter.Cameras
         [SerializeField] private float _shakeFrequency = 25f;
         [SerializeField] private float _shakeDecay = 5f;
 
+        [Header("Patlama Sarsıntısı")]
+        [Tooltip("Ölçek 1 patlama için etki yarıçapı (m); uçak bundan uzaksa sarsıntı yok.")]
+        [SerializeField] private float _explosionShakeRadius = 22f;
+        [Tooltip("En yakın patlamadaki sarsıntı gücü (çarpma sarsıntısından hafif, zarif).")]
+        [SerializeField] private float _explosionShakeStrength = 0.55f;
+
+        private System.Action<Vector3, float> _onExplosion;
         private Camera _camera;
         private Transform _transform;
         private Transform _targetTransform;
@@ -59,16 +67,30 @@ namespace AirfixDogfighter.Cameras
             _transform = transform;
 
             if (_target == null) _target = FindAnyObjectByType<AircraftController>();
+            _onExplosion = OnExplosion;
         }
 
         private void OnEnable()
         {
             SetTarget(_target);
+            CombatFx.ExplosionPlayed += _onExplosion;
         }
 
         private void OnDisable()
         {
             if (_target != null) _target.Impacted -= OnImpacted;
+            CombatFx.ExplosionPlayed -= _onExplosion;
+        }
+
+        // Oyuncu uçağı patlamaya yakınsa kısa, mesafeyle sönümlenen sarsıntı (Perlin tabanlı mevcut sarsıntı kullanılır).
+        private void OnExplosion(Vector3 point, float scale)
+        {
+            if (_targetTransform == null) return;
+            float radius = _explosionShakeRadius * Mathf.Max(0.5f, scale);
+            float distance = Vector3.Distance(point, _targetTransform.position);
+            if (distance >= radius) return;
+            float falloff = 1f - distance / radius;
+            _shake = Mathf.Max(_shake, _explosionShakeStrength * Mathf.Min(scale, 1.5f) * falloff * falloff);
         }
 
         public void SetTarget(AircraftController target)

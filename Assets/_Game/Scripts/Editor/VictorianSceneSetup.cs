@@ -1813,7 +1813,14 @@ namespace AirfixDogfighter.EditorTools
 
         private const string LightingRootName = "Airfix_Lighting";
         // Sinematik denge: düşük, sıcak taban (ambient) + zayıf dolgu; vurgu konağın kendi sıcak avize/aplik/lamba ışıklarında.
-        private static readonly Color AmbientColor = new Color(0.14f, 0.12f, 0.10f);   // düşük, sıcak taban: ahşap duvar/merdivende derin gölge kontrastı
+        // Aydınlık sıcak taban (eski 0.14/0.12/0.10 → 0.22/0.19/0.15 → 0.38/0.34/0.28 → şimdi): uzak köşeler ve tavanlar karanlıkta kalmaz.
+        // Not: ambientIntensity yalnızca Skybox kaynağında etkilidir; Flat modda parlaklığı doğrudan bu renk belirler.
+        private static readonly Color AmbientColor = new Color(0.58f, 0.52f, 0.44f);
+        private const float PostExposure = 0.35f;   // Global Volume ColorAdjustments: mobilde de ferah genel parlaklık
+        private const float AmbientIntensity = 1.2f;
+        // Nokta/spot ışıklar için alt sınırlar (yalnızca yükseltir; oyuncak ölçeğinde bundan güçlü ışıklar olduğu gibi kalır)
+        private const float MinLocalLightIntensity = 3.5f;
+        private const float MinLocalLightRange = 22f;      // istenen 18–25 aralığı içinde
         private static readonly Color FillColor = new Color(1f, 0.86f, 0.66f);         // avize / akkor ampul tonu
         private static readonly Color SunColor = new Color(1f, 0.93f, 0.76f);          // hafif sıcak sarı güneş
         private const float SunIntensity = 1.3f;
@@ -1822,6 +1829,17 @@ namespace AirfixDogfighter.EditorTools
         private const float FillBelowCeiling = 3f;     // tavanın 30 cm altı
         private const int MaxFillLights = 48;          // mobil sınır: fazlası olursa hücreler büyütülür
         private const float ExistingRangeBoost = 1.5f;
+        // Uzak köşe aydınlatması: nokta/spot menzili ×1.4 (v1), ardından menzil ×1.2 + şiddet ×1.5 (v2) → toplam menzil ×1.68.
+        // Dolgu ışıkları tüm çarpanlarla kurulur ("FillLightV2_" öneki); konağın kendi ışıklarına "2. Savaş Sahnesini Güncelle"
+        // her artışı bir kez uygular (işaret objeleri). Eski dolgular adlarındaki önekten tanınıp yükseltilir.
+        private const float LightRangeBoost = 1.4f;
+        private const float BrightRangeBoost = 1.2f;
+        private const float BrightIntensityBoost = 1.5f;
+        private const string FillLightPrefix = "FillLightV2_";
+        private const string PartialFillLightPrefix = "FillLightR_";   // yalnızca ×1.4 menzil almış
+        private const string OldFillLightPrefix = "FillLight_";        // hiç artış almamış
+        private const string LightRangeMarkerName = "Airfix_LightRange_x1.4";
+        private const string LightBoostMarkerName = "Airfix_LightBoost_v2";
         private const float ExistingIntensityBoost = 2f;
 
         // Konağın kendi ışıklarına tek seferlik sıcak turuncu/altın vurgu (işaret objesiyle ikinci kez uygulanmaz)
@@ -1871,9 +1889,9 @@ namespace AirfixDogfighter.EditorTools
                     fire = light;
                 }
             }
-            if (chandelier != null) chandelier.shadows = LightShadows.Soft;
-            if (fire != null) fire.shadows = LightShadows.Soft;
-            return count + " konak ışığı kehribar tona alındı" + (boost ? " (+%20)" : "") + "; yumuşak gölge: " +
+            if (chandelier != null) chandelier.shadows = LightShadows.None;   // mobil: yalnızca ana (yönlü) ışık gölge üretir
+            if (fire != null) fire.shadows = LightShadows.None;
+            return count + " konak ışığı kehribar tona alındı" + (boost ? " (+%20)" : "") + "; gölgesiz (mobil): " +
                    (chandelier != null ? "avize '" + chandelier.name + "'" : "avize bulunamadı") + ", " +
                    (fire != null ? "şömine '" + fire.name + "'" : "şömine ışığı bulunamadı") + ", diğerleri gölgesiz";
         }
@@ -1909,7 +1927,7 @@ namespace AirfixDogfighter.EditorTools
 
             ColorAdjustments color = GetOrAddOverride<ColorAdjustments>(profile);
             color.active = true;
-            color.postExposure.Override(0.1f);                          // ACES'in hafif kararmasını dengeler
+            color.postExposure.Override(PostExposure);                  // ACES'in kararmasını dengeler + ferah genel parlaklık
             color.contrast.Override(12f);
             color.saturation.Override(6f);
             color.colorFilter.Override(new Color(1f, 0.95f, 0.87f));    // sıcak, kehribar yönünde
@@ -2029,6 +2047,7 @@ namespace AirfixDogfighter.EditorTools
             // 1. Ortam ışığı: hiçbir köşe zifiri siyah kalmasın
             RenderSettings.ambientMode = AmbientMode.Flat;
             RenderSettings.ambientLight = AmbientColor;
+            RenderSettings.ambientIntensity = AmbientIntensity;
 
             // 2. Konağın kendi avize/lambaları (yalnızca ilk kez) ve eski güneşler
             int boosted = 0, disabledSuns = 0;
@@ -2145,14 +2164,14 @@ namespace AirfixDogfighter.EditorTools
                 }
                 float headroom = c.MinCeiling - floor.y;
 
-                var go = new GameObject("FillLight_" + placed);
+                var go = new GameObject(FillLightPrefix + placed);
                 go.transform.SetParent(parent, false);
                 go.transform.position = pos;
                 var light = go.AddComponent<Light>();
                 light.type = LightType.Point;
                 light.color = FillColor;
-                light.intensity = FillIntensity;
-                light.range = Mathf.Max(cellSize * 1.3f, headroom * 1.4f);
+                light.intensity = FillIntensity * BrightIntensityBoost;
+                light.range = Mathf.Max(cellSize * 1.3f, headroom * 1.4f) * LightRangeBoost * BrightRangeBoost;
                 light.shadows = LightShadows.None;   // mobil 60 FPS: dolgu ışıkları gölge hesaplamaz
                 light.lightmapBakeType = LightmapBakeType.Realtime;
                 placed++;
@@ -2601,7 +2620,6 @@ namespace AirfixDogfighter.EditorTools
             Undo.RegisterCreatedObjectUndo(fxGo, "Create Combat FX");
             var fx = fxGo.AddComponent<CombatFx>();
             var so = new SerializedObject(fx);
-            SetObject(so, "_particleMaterial", m.FxParticle);
             SetObject(so, "_debrisMaterial", m.FxDebris);
             so.ApplyModifiedPropertiesWithoutUndo();
         }

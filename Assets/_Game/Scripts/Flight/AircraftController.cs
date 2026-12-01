@@ -17,10 +17,12 @@ namespace AirfixDogfighter.Flight
     public sealed class AircraftController : MonoBehaviour
     {
         [Header("Hız")]
-        [SerializeField] private float _cruiseSpeed = 22f;
-        [SerializeField] private float _boostSpeed = 38f;
-        [SerializeField] private float _brakeSpeed = 11f;
-        [SerializeField] private float _minSpeed = 8f;
+        // Seyir ≈ 52 km/h (eski 22 m/s ≈ 79 km/h'nin −%34'ü); turbo / fren / alt sınır aynı oranla (×0.66).
+        // Savaş sahnesindeki kayıtlı değerler "Airfix/2. Savaş Sahnesini Güncelle" ile bu değerlere çekilir.
+        [SerializeField] private float _cruiseSpeed = 14.5f;
+        [SerializeField] private float _boostSpeed = 25f;
+        [SerializeField] private float _brakeSpeed = 7.3f;
+        [SerializeField] private float _minSpeed = 5.3f;
         [SerializeField] private float _acceleration = 16f;
         [SerializeField] private float _deceleration = 26f;
         [Tooltip("Tırmanışta yavaşlama / dalışta hızlanma miktarı (m/s).")]
@@ -136,6 +138,14 @@ namespace AirfixDogfighter.Flight
         private bool _boostHeld;
         private bool _brakeHeld;
 
+        // Mobil gaz kolu (0 = min/fren, 0.5 = seyir, 1 = turbo). HUD bir kez bildirince etkinleşir; klavye/gamepad
+        // turbo/fren tuşu basılıyken onlar önceliklidir.
+        private float _mobileThrottle = 0.5f;
+        private bool _hasThrottle;
+        private bool _throttleActive;
+        private const float ThrottleBoostThreshold = 0.6f;   // görsel/dönüş etkileri için "turbo" sayılır (FOV, ses…)
+        private const float ThrottleBrakeThreshold = 0.4f;
+
         private float _currentSpeed;
         private float _boostEnergy = 1f;
         private float _boostRechargeTimer;
@@ -201,6 +211,25 @@ namespace AirfixDogfighter.Flight
             _mobileStick = stick;
             _mobileBoost = boost;
             _mobileBrake = brake;
+        }
+
+        /// <summary>
+        /// Mobil dikey gaz kolu değeri (0–1), her kare. 0 → _minSpeed, 0.5 → _cruiseSpeed, 1 → _boostSpeed (aralar doğrusal).
+        /// Gaz koluyla turbo enerji harcamaz: hız doğrudan kol konumundan gelir.
+        /// </summary>
+        public void SetMobileThrottle(float throttle)
+        {
+            _mobileThrottle = Mathf.Clamp01(throttle);
+            _hasThrottle = true;
+        }
+
+        /// <summary>Gaz kolu konumuna karşılık gelen hedef hız (havada).</summary>
+        private float ThrottleSpeed(float cruise)
+        {
+            float t = _mobileThrottle;
+            return t <= 0.5f
+                ? Mathf.Lerp(_minSpeed, cruise, t * 2f)
+                : Mathf.Lerp(cruise, _boostSpeed, (t - 0.5f) * 2f);
         }
 
         /// <summary>Oyuncu ayarı: yukarı/aşağı ters (uçak kumandası gibi). UI ayar değişince çağırır; her kare değil.</summary>
@@ -356,6 +385,14 @@ namespace AirfixDogfighter.Flight
             if (_invertPitch != _playerInvertY) stick.y = -stick.y;
 
             _rawInput = stick;
+
+            // Turbo/fren tuşu basılı değilse gaz kolu hız kaynağıdır; turbo/fren bayrakları kol konumundan (görsel etkiler için)
+            _throttleActive = _hasThrottle && !boost && !brake;
+            if (_throttleActive)
+            {
+                boost = _mobileThrottle > ThrottleBoostThreshold;
+                brake = _mobileThrottle < ThrottleBrakeThreshold;
+            }
             _boostHeld = boost;
             _brakeHeld = brake;
         }
@@ -365,9 +402,13 @@ namespace AirfixDogfighter.Flight
             if (_boostDepleted && _boostEnergy >= _boostRestartThreshold) _boostDepleted = false;
 
             IsBraking = _brakeHeld;
-            IsBoosting = _boostHeld && !_brakeHeld && !_boostDepleted && _boostEnergy > 0f;
+            // Gaz kolunda turbo enerji harcamaz (kol konumu = hız); enerji yalnızca tuşla turboda azalır
+            IsBoosting = _throttleActive
+                ? _boostHeld
+                : _boostHeld && !_brakeHeld && !_boostDepleted && _boostEnergy > 0f;
+            bool drainsEnergy = IsBoosting && !_throttleActive;
 
-            if (IsBoosting)
+            if (drainsEnergy)
             {
                 _boostEnergy -= dt / Mathf.Max(0.01f, _boostDuration);
                 _boostRechargeTimer = _boostRechargeDelay;
@@ -393,11 +434,18 @@ namespace AirfixDogfighter.Flight
             if (IsGrounded)
             {
                 // Yerde: taksi hızı, frenle tamamen durabilir.
-                target = IsBoosting ? _boostSpeed : (IsBraking ? 0f : _cruiseSpeed * _groundSpeedFactor);
+                if (_throttleActive)
+                {
+                    float taxi = _cruiseSpeed * _groundSpeedFactor;   // kol tam altta: dur; ortada: taksi; üstte: kalkış gücü
+                    target = _mobileThrottle <= 0.5f
+                        ? Mathf.Lerp(0f, taxi, _mobileThrottle * 2f)
+                        : Mathf.Lerp(taxi, _boostSpeed, (_mobileThrottle - 0.5f) * 2f);
+                }
+                else target = IsBoosting ? _boostSpeed : (IsBraking ? 0f : _cruiseSpeed * _groundSpeedFactor);
             }
             else
             {
-                target = IsBoosting ? _boostSpeed : (IsBraking ? _brakeSpeed : _cruiseSpeed);
+                target = _throttleActive ? ThrottleSpeed(_cruiseSpeed) : IsBoosting ? _boostSpeed : (IsBraking ? _brakeSpeed : _cruiseSpeed);
                 target -= _transform.forward.y * _gravityInfluence;
                 target = Mathf.Max(_minSpeed, target);
             }

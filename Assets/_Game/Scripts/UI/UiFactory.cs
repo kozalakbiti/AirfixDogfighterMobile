@@ -270,6 +270,48 @@ namespace AirfixDogfighter.UI
             return button;
         }
 
+        /// <summary>Seçili seçenek zemini (amber cam).</summary>
+        public static readonly Color ChoiceSelected = new Color32(150, 104, 36, 235);
+
+        /// <summary>
+        /// Başlıklı yatay seçenek grubu (ör. "Grafik Kalitesi: [Düşük] [Orta] [Yüksek]"), koyu cam butonlarla. position grubun
+        /// merkezidir; başlık grubun sol üstünde durur. Döndürülen zeminler SetChoice ile seçili gösterilir (kurulum/tıklama anında).
+        /// </summary>
+        public static Image[] MakeChoiceGroup(Transform parent, string name, string caption, string[] options, Vector2 anchor, Vector2 position,
+            float width, float height, int fontSize, int captionSize, UnityAction<int> onSelect)
+        {
+            RectTransform root = MakeRect(parent, name, anchor, anchor, position, new Vector2(width, height));
+            TextMeshProUGUI cap = MakeText(root, "Caption", caption, captionSize, Cream, TextAnchor.MiddleLeft,
+                new Vector2(0f, 1f), new Vector2(width * 0.5f, captionSize * 0.5f + 12f), new Vector2(width, captionSize + 8f));
+            cap.textWrappingMode = TextWrappingModes.NoWrap;
+
+            const float gap = 14f;
+            float w = (width - gap * (options.Length - 1)) / options.Length;
+            var backgrounds = new Image[options.Length];
+            for (int i = 0; i < options.Length; i++)
+            {
+                int index = i;
+                var pos = new Vector2(w * 0.5f + i * (w + gap), -height * 0.5f);
+                Button b = MakeButton(root, "Option_" + i, options[i], new Vector2(0f, 1f), pos, new Vector2(w, height), ButtonDark, Cream, fontSize,
+                    () => onSelect(index));
+                Image bg = b.GetComponent<Image>();
+                backgrounds[i] = bg;
+            }
+            return backgrounds;
+        }
+
+        /// <summary>Seçili seçeneği amber zemin + altın yazıyla, diğerlerini koyu camla gösterir.</summary>
+        public static void SetChoice(Image[] backgrounds, int selected)
+        {
+            for (int i = 0; i < backgrounds.Length; i++)
+            {
+                bool on = i == selected;
+                backgrounds[i].color = on ? ChoiceSelected : ButtonDark;
+                TMP_Text label = backgrounds[i].GetComponentInChildren<TMP_Text>();
+                if (label != null) label.color = on ? Color.white : Cream;
+            }
+        }
+
         public static Slider MakeSlider(Transform parent, string name, Vector2 anchor, Vector2 position, Vector2 size,
             float min, float max, float value, Color track, Color fill, Color handle, UnityAction<float> onChanged)
         {
