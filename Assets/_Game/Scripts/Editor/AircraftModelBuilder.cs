@@ -1,3 +1,6 @@
+using System.Collections.Generic;
+using AirfixDogfighter.UI;
+using UnityEditor;
 using UnityEngine;
 using static AirfixDogfighter.EditorTools.SceneBuildUtility;
 
@@ -121,6 +124,215 @@ namespace AirfixDogfighter.EditorTools
 
             Transform mark = Empty(pivot, "WingMark", new Vector3(1.05f * side, 0.04f, 0f));
             BuildInsignia(mark, p, 0.42f);
+        }
+
+        // ================================================================ İthal uçak modelleri (Spitfire / Zero / P-38)
+
+        /// <summary>Prosedürel modelle aynı kanat açıklığı (oynanış, collider ve kamera buna göre ayarlı).</summary>
+        private const float TargetSpan = 3.4f;
+
+        private enum GunLayout { Wings, Nose }
+
+        private struct ImportedSpec
+        {
+            public string Name, Path, Search;
+            public string[] Propellers;
+            public GunLayout Guns;
+            public float GunSpan; // kanat silahları: yarı açıklığın oranı
+        }
+
+        // Sıra GameSettings.PlaneModelNames ile aynı: 0 Spitfire, 1 Zero, 2 P-38
+        private static readonly ImportedSpec[] Specs =
+        {
+            new ImportedSpec { Name = "Spitfire", Path = "Assets/Super Spitfire/Prefab/Super_Spitfire.prefab", Search = "Super_Spitfire t:Prefab",
+                Propellers = new[] { "proppeler", "propeller" }, Guns = GunLayout.Wings, GunSpan = 0.42f },
+            new ImportedSpec { Name = "Zero", Path = "Assets/Klareh Games/Zero/zero.prefab", Search = "zero t:Prefab",
+                Propellers = new[] { "Propeller" }, Guns = GunLayout.Wings, GunSpan = 0.36f },
+            new ImportedSpec { Name = "P-38 Lightning", Path = "Assets/RetroStyleGames/WW2Assets/Airplanes/P38_Lightning/Prefabs/P_RSG_Plane_P38_Lightning_Skin01.prefab",
+                Search = "P_RSG_Plane_P38_Lightning t:Prefab", Propellers = new[] { "propeller_l", "propeller_r" }, Guns = GunLayout.Nose, GunSpan = 0.04f },
+        };
+
+        private static readonly string[] WheelWords = { "tire", "tyre", "wheel", "gear" };
+
+        /// <summary>
+        /// Selector'ı 3 ithal uçakla doldurur: prefab'ları bulur, materyallerini URP Lit'e çevirir, her modeli ölçerek
+        /// yön (+Z burun, +Y üst), ölçek (kanat açıklığı = 3.4 m), merkez ofseti, pervane yolları ve silah çıkışlarını hesaplar.
+        /// </summary>
+        public static string ConfigureImportedModels(PlaneModelSelector selector, GameObject[] proceduralParts, Transform[] muzzles,
+            Transform rocketLauncher, Object aircraft, PlanePaint paint, bool applySavedOnAwake)
+        {
+            var notes = new List<string>();
+            var prefabs = new GameObject[Specs.Length];
+            for (int i = 0; i < Specs.Length; i++) prefabs[i] = FindPrefab(Specs[i], notes);
+
+            int converted = ThirdPartyMaterialConverter.ConvertPrefabMaterials(prefabs, notes);
+
+            var so = new SerializedObject(selector);
+            SerializedProperty models = so.FindProperty("_models");
+            models.arraySize = Specs.Length;
+            for (int i = 0; i < Specs.Length; i++)
+            {
+                SerializedProperty e = models.GetArrayElementAtIndex(i);
+                e.FindPropertyRelative("Name").stringValue = Specs[i].Name;
+                e.FindPropertyRelative("Prefab").objectReferenceValue = prefabs[i];
+                if (prefabs[i] == null) continue;
+
+                Measure(prefabs[i], Specs[i], out Quaternion rot, out float scale, out Vector3 offset, out Vector3 size,
+                    out List<string> props, notes);
+                e.FindPropertyRelative("Euler").vector3Value = rot.eulerAngles;
+                e.FindPropertyRelative("Scale").floatValue = scale;
+                e.FindPropertyRelative("Offset").vector3Value = offset;
+
+                SerializedProperty propPaths = e.FindPropertyRelative("PropellerPaths");
+                propPaths.arraySize = props.Count;
+                for (int p = 0; p < props.Count; p++) propPaths.GetArrayElementAtIndex(p).stringValue = props[p];
+
+                // Silah çıkışları (uçak kökü uzayında): kanat → hücum kenarı önü, burun → burnun ucu
+                float hs = size.x * 0.5f, hh = size.y * 0.5f, hl = size.z * 0.5f;
+                Vector3 l, r;
+                if (Specs[i].Guns == GunLayout.Nose)
+                {
+                    l = new Vector3(-Specs[i].GunSpan * hs, 0f, 0.92f * hl);
+                    r = new Vector3(Specs[i].GunSpan * hs, 0f, 0.92f * hl);
+                }
+                else
+                {
+                    l = new Vector3(-Specs[i].GunSpan * hs, -0.15f * hh, 0.3f * hl);
+                    r = new Vector3(Specs[i].GunSpan * hs, -0.15f * hh, 0.3f * hl);
+                }
+                SerializedProperty mz = e.FindPropertyRelative("Muzzles");
+                mz.arraySize = 2;
+                mz.GetArrayElementAtIndex(0).vector3Value = l;
+                mz.GetArrayElementAtIndex(1).vector3Value = r;
+                e.FindPropertyRelative("RocketLauncher").vector3Value = new Vector3(0f, -0.7f * hh, 0.15f * hl);
+
+                notes.Add(Specs[i].Name + ": ölçek " + scale.ToString("0.###") + ", yön " + rot.eulerAngles + ", pervane " + props.Count +
+                          ", boy " + size.z.ToString("0.00") + " m");
+            }
+
+            SetObjectArray(so, "_proceduralParts", proceduralParts);
+            SetObjectArray(so, "_muzzles", muzzles);
+            SetObject(so, "_rocketLauncher", rocketLauncher);
+            SetObject(so, "_aircraft", aircraft);
+            SetObject(so, "_paint", paint);
+            so.FindProperty("_applySavedOnAwake").boolValue = applySavedOnAwake;
+            so.ApplyModifiedPropertiesWithoutUndo();
+
+            return converted + " materyal URP Lit'e çevrildi\n    " + string.Join("\n    ", notes);
+        }
+
+        private static GameObject FindPrefab(ImportedSpec spec, List<string> notes)
+        {
+            var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(spec.Path);
+            if (prefab != null) return prefab;
+            foreach (string guid in AssetDatabase.FindAssets(spec.Search, new[] { "Assets" }))
+            {
+                string path = AssetDatabase.GUIDToAssetPath(guid);
+                if (path.StartsWith("Assets/_Game/")) continue;
+                prefab = AssetDatabase.LoadAssetAtPath<GameObject>(path);
+                if (prefab != null) return prefab;
+            }
+            notes.Add(spec.Name + " prefab'ı bulunamadı → bu seçenekte prosedürel maket kalır");
+            return null;
+        }
+
+        /// <summary>
+        /// Prefab'ı geçici olarak sahneye koyup ölçer. 24 eksen hizalı dönüşten, kanat açıklığı X'te en büyük ve yükseklik Y'de
+        /// en küçük olanlar aday olur; pervaneler +Z'de (burun), tekerlekler −Y'de (alt) olacak şekilde seçilir.
+        /// </summary>
+        private static void Measure(GameObject prefab, ImportedSpec spec, out Quaternion bestRot, out float scale, out Vector3 offset,
+            out Vector3 size, out List<string> propPaths, List<string> notes)
+        {
+            var inst = (GameObject)Object.Instantiate(prefab);
+            inst.hideFlags = HideFlags.HideAndDontSave;
+            try
+            {
+                // Kök dönüşümüne dokunulmaz: çalışma anında Instantiate(prefab, holder, false) da prefab'ın yerel
+                // konum/dönüş/ölçeğini korur, ölçüm ile yerleşim aynı uzayda kalır.
+                bool has = false;
+                var b = new Bounds();
+                foreach (Renderer r in inst.GetComponentsInChildren<Renderer>(true))
+                {
+                    if (r is ParticleSystemRenderer || r is TrailRenderer || r is LineRenderer) continue;
+                    if (!has) { b = r.bounds; has = true; }
+                    else b.Encapsulate(r.bounds);
+                }
+                if (!has) b = new Bounds(Vector3.zero, Vector3.one);
+
+                propPaths = new List<string>();
+                Vector3 propSum = Vector3.zero, wheelSum = Vector3.zero;
+                int propCount = 0, wheelCount = 0;
+                foreach (Transform t in inst.GetComponentsInChildren<Transform>(true))
+                {
+                    string n = t.name.ToLowerInvariant();
+                    for (int i = 0; i < spec.Propellers.Length; i++)
+                    {
+                        if (n != spec.Propellers[i].ToLowerInvariant()) continue;
+                        propPaths.Add(RelativePath(inst.transform, t));
+                        propSum += t.position;
+                        propCount++;
+                        break;
+                    }
+                    for (int i = 0; i < WheelWords.Length; i++)
+                    {
+                        if (!n.Contains(WheelWords[i])) continue;
+                        wheelSum += t.position;
+                        wheelCount++;
+                        break;
+                    }
+                }
+                if (propCount == 0) notes.Add(spec.Name + ": pervane transform'u bulunamadı (" + string.Join(", ", spec.Propellers) + ")");
+
+                Vector3 propDir = propCount > 0 ? propSum / propCount - b.center : Vector3.zero;
+                Vector3 wheelDir = wheelCount > 0 ? wheelSum / wheelCount - b.center : Vector3.zero;
+
+                bestRot = Quaternion.identity;
+                float bestScore = float.MinValue;
+                foreach (Quaternion q in AxisRotations())
+                {
+                    Vector3 s = Abs(q * b.size);
+                    if (s.x + 1e-4f < s.z || s.x + 1e-4f < s.y || s.y > s.z + 1e-4f) continue; // X açıklık ≥ Z boy ≥ Y yükseklik
+                    float score = 0f;
+                    if (propCount > 0) score += (q * propDir).z > 0f ? 4f : -4f;
+                    if (wheelCount > 0) score += (q * wheelDir).y < 0f ? 2f : -2f;
+                    score -= Quaternion.Angle(Quaternion.identity, q) * 0.001f;               // eşitlikte en az dönüş
+                    if (score > bestScore) { bestScore = score; bestRot = q; }
+                }
+
+                Vector3 rotated = Abs(bestRot * b.size);
+                scale = TargetSpan / Mathf.Max(0.001f, rotated.x);
+                offset = -(bestRot * b.center) * scale;
+                size = rotated * scale;
+            }
+            finally
+            {
+                Object.DestroyImmediate(inst);
+            }
+        }
+
+        private static IEnumerable<Quaternion> AxisRotations()
+        {
+            var seen = new List<Quaternion>();
+            for (int x = 0; x < 4; x++)
+            for (int y = 0; y < 4; y++)
+            for (int z = 0; z < 4; z++)
+            {
+                Quaternion q = Quaternion.Euler(x * 90f, y * 90f, z * 90f);
+                bool dup = false;
+                for (int i = 0; i < seen.Count && !dup; i++) dup = Quaternion.Angle(seen[i], q) < 1f;
+                if (dup) continue;
+                seen.Add(q);
+                yield return q;
+            }
+        }
+
+        private static Vector3 Abs(Vector3 v) => new Vector3(Mathf.Abs(v.x), Mathf.Abs(v.y), Mathf.Abs(v.z));
+
+        private static string RelativePath(Transform root, Transform t)
+        {
+            string path = t.name;
+            for (Transform p = t.parent; p != null && p != root; p = p.parent) path = p.name + "/" + path;
+            return path;
         }
 
         /// <summary>Yerel +Y yönüne bakan yassı işaret (rondel veya haç).</summary>

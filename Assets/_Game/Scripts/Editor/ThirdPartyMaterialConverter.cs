@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using UnityEditor;
 using UnityEngine;
 
@@ -66,6 +67,48 @@ namespace AirfixDogfighter.EditorTools
             return converted;
         }
 
+        /// <summary>
+        /// Uçak modelleri için zorunlu dönüşüm: prefab'ların renderer'larındaki URP Lit olmayan TÜM .mat dosyalarını
+        /// (built-in Standard, paket Shader Graph'ları dahil) URP Lit'e çevirir. FBX'e gömülü materyaller uyarıyla atlanır.
+        /// </summary>
+        public static int ConvertPrefabMaterials(GameObject[] prefabs, List<string> notes)
+        {
+            Shader lit = Shader.Find(UrpLitName);
+            if (lit == null)
+            {
+                notes.Add("'" + UrpLitName + "' bulunamadı; dönüşüm atlandı");
+                return 0;
+            }
+
+            var seen = new HashSet<Material>();
+            int converted = 0;
+            foreach (GameObject prefab in prefabs)
+            {
+                if (prefab == null) continue;
+                foreach (Renderer r in prefab.GetComponentsInChildren<Renderer>(true))
+                {
+                    foreach (Material m in r.sharedMaterials)
+                    {
+                        if (m == null || !seen.Add(m)) continue;
+                        if (m.shader != null && m.shader.name == UrpLitName) continue;
+
+                        string path = AssetDatabase.GetAssetPath(m);
+                        if (!path.EndsWith(".mat", StringComparison.OrdinalIgnoreCase))
+                        {
+                            notes.Add("FBX'e gömülü materyal (salt okunur) atlandı: " + m.name + " — " + path);
+                            continue;
+                        }
+                        string old = m.shader != null ? m.shader.name : "<null>";
+                        Convert(m, lit);
+                        converted++;
+                        notes.Add(prefab.name + ": " + m.name + " → URP Lit (eski: " + old + ")");
+                    }
+                }
+            }
+            if (converted > 0) AssetDatabase.SaveAssets();
+            return converted;
+        }
+
         private static bool NeedsConversion(Material material)
         {
             Shader shader = material.shader;
@@ -82,18 +125,51 @@ namespace AirfixDogfighter.EditorTools
         {
             // Shader değişmeden önce eski (HDRP / built-in) kayıtlı özellikleri oku.
             var so = new SerializedObject(material);
-            Texture baseMap = FindTexture(so, out Vector2 scale, out Vector2 offset, "_BaseColorMap", "_BaseMap", "_MainTex", "_AlbedoMap", "_Albedo", "_DiffuseMap");
-            Texture normalMap = FindTexture(so, out _, out _, "_NormalMap", "_BumpMap");
-            Texture emissionMap = FindTexture(so, out _, out _, "_EmissiveColorMap", "_EmissionMap");
-            bool hasColor = FindColor(so, out Color baseColor, "_BaseColor", "_Color");
+            // HDRP / built-in / RSG Shader Graph (WW2 paketi) özellik adları
+            Texture baseMap = FindTexture(so, out Vector2 scale, out Vector2 offset, "_BaseColorMap", "_BaseMap", "_MainTex", "_Base_Color_Map", "_AlbedoMap", "_Albedo", "_DiffuseMap");
+            Texture normalMap = FindTexture(so, out _, out _, "_NormalMap", "_BumpMap", "_Normal_Map");
+            Texture emissionMap = FindTexture(so, out _, out _, "_EmissiveColorMap", "_EmissionMap", "_Emmision_Map", "_Emission_Map");
+            Texture specMap = FindTexture(so, out _, out _, "_SpecGlossMap", "_Specular_Smoothness_Map", "_SpecularColorMap");
+            bool hasColor = FindColor(so, out Color baseColor, "_BaseColor", "_Color", "_Base_Color_Tint");
+            bool hasSpecColor = FindColor(so, out Color specColor, "_SpecColor", "_Specular_Tint", "_SpecularColor");
             bool hasMetallic = FindFloat(so, out float metallic, "_Metallic");
             bool hasSmoothness = FindFloat(so, out float smoothness, "_Smoothness", "_Glossiness");
+            if (specMap != null && FindFloat(so, out float glossScale, "_GlossMapScale")) { smoothness = glossScale; hasSmoothness = true; }
             bool alphaClip = (FindFloat(so, out float hdrpClip, "_AlphaCutoffEnable") && hdrpClip > 0.5f) ||
                              (FindFloat(so, out float builtinMode, "_Mode") && Mathf.Approximately(builtinMode, 1f));
-            float cutoff = FindFloat(so, out float c, "_AlphaCutoff", "_Cutoff") ? c : 0.5f;
+            float cutoff = FindFloat(so, out float c, "_AlphaCutoff", "_Cutoff", "_Alpha_Clip_Treshold") ? c : 0.5f;
+            bool specularWorkflow = specMap != null || (material.shader != null && material.shader.name.Contains("Specular"));
+            bool transparent = (FindFloat(so, out float mode, "_Mode") && mode >= 2f) ||
+                               (FindFloat(so, out float surf, "_BUILTIN_Surface", "_Surface", "_SurfaceType") && surf > 0.5f) ||
+                               material.renderQueue >= (int)UnityEngine.Rendering.RenderQueue.Transparent;
 
             Undo.RecordObject(material, "Convert Material To URP");
             material.shader = lit;
+
+            if (specularWorkflow)
+            {
+                material.SetFloat("_WorkflowMode", 0f);
+                material.EnableKeyword("_SPECULAR_SETUP");
+                if (specMap != null)
+                {
+                    material.SetTexture("_SpecGlossMap", specMap);
+                    material.SetFloat("_SmoothnessTextureChannel", 0f);   // pürüzsüzlük = specular haritası alfa kanalı
+                    material.EnableKeyword("_METALLICSPECGLOSSMAP");
+                    if (!hasSmoothness) { smoothness = 1f; hasSmoothness = true; }
+                }
+                material.SetColor("_SpecColor", hasSpecColor ? specColor : new Color(0.2f, 0.2f, 0.2f));
+            }
+            if (transparent)
+            {
+                material.SetFloat("_Surface", 1f);
+                material.SetFloat("_Blend", 0f);
+                material.SetFloat("_SrcBlend", (float)UnityEngine.Rendering.BlendMode.SrcAlpha);
+                material.SetFloat("_DstBlend", (float)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+                material.SetFloat("_ZWrite", 0f);
+                material.SetOverrideTag("RenderType", "Transparent");
+                material.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+                material.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent;
+            }
 
             if (baseMap != null)
             {

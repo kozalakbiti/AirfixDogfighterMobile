@@ -5,6 +5,7 @@ using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.Rendering;
+using UnityEngine.Rendering.Universal;
 using UnityEngine.SceneManagement;
 using UnityEngine.UI;
 using static AirfixDogfighter.EditorTools.SceneBuildUtility;
@@ -37,11 +38,12 @@ namespace AirfixDogfighter.EditorTools
             if (!EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) return;
             Scene scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
 
-            Material wood = MenuMat("Menu_DeskWood", new Color(0.42f, 0.27f, 0.15f), 0.35f);
-            Material darkWood = MenuMat("Menu_DarkWood", new Color(0.26f, 0.15f, 0.08f), 0.3f);
-            Material floor = MenuMat("Menu_Floor", new Color(0.2f, 0.13f, 0.08f), 0.2f);
-            Material wallpaper = MenuMat("Menu_Wallpaper", new Color(0.19f, 0.27f, 0.22f), 0.1f);
-            Material cork = MenuMat("Menu_Cork", new Color(0.7f, 0.52f, 0.32f), 0.05f);
+            // Victorian malikane dokuları (ahşap parke / duvar kâğıdı / kumaş); yoksa prosedürel pürüzlü doku + normal haritası
+            Material wood = TexturedMenuMat("Menu_DeskWood", "Floor", new Color(0.95f, 0.82f, 0.68f), new Vector2(1.6f, 0.8f), 0.4f, ProcKind.Wood);
+            Material darkWood = TexturedMenuMat("Menu_DarkWood", "Floor", new Color(0.5f, 0.36f, 0.26f), new Vector2(0.5f, 0.5f), 0.3f, ProcKind.Wood);
+            Material floor = TexturedMenuMat("Menu_Floor", "Floor", new Color(0.6f, 0.5f, 0.42f), new Vector2(5f, 4f), 0.25f, ProcKind.Wood);
+            Material wallpaper = TexturedMenuMat("Menu_Wallpaper", "Wall_1", new Color(0.85f, 0.85f, 0.85f), new Vector2(4f, 2f), 0.1f, ProcKind.Plaster);
+            Material cork = TexturedMenuMat("Menu_Cork", null, new Color(0.8f, 0.6f, 0.38f), Vector2.one, 0.05f, ProcKind.Cork);
             Material paper = MenuMat("Menu_StickyNote", new Color(1f, 0.88f, 0.3f), 0.1f);
             Material pinRed = MenuMat("Menu_PinRed", new Color(0.8f, 0.1f, 0.08f), 0.6f);
             Material metal = MenuMat("Menu_Metal", new Color(0.72f, 0.72f, 0.7f), 0.65f);
@@ -67,6 +69,7 @@ namespace AirfixDogfighter.EditorTools
             // --- Kamera, ışık, olay sistemi
             Camera cam = BuildMenuCamera(out Transform overviewPose);
             BuildMenuLights(root, metal, darkWood);
+            BuildMenuVolume();
             BuildEventSystem();
 
             // --- Denetleyici
@@ -75,9 +78,11 @@ namespace AirfixDogfighter.EditorTools
 
             // --- İstasyonlar
             Transform play = BuildPlayStation(root, controller, paper, pinRed, darkWood);
-            Transform paint = BuildPaintStation(root, controller, paper, pinRed, darkWood, metal, out PlanePaint modelPlane, out Transform paintPose);
+            Transform paint = BuildPaintStation(root, controller, paper, pinRed, darkWood, metal, out PlanePaint modelPlane,
+                out PlaneModelSelector modelSelector, out string modelInfo, out Transform paintPose);
             Transform books = BuildBookStation(root, controller, paper, pinRed, darkWood);
             BuildDeskClutter(root, metal);
+            BuildModelingDetails(root, metal);
 
             var so = new SerializedObject(controller);
             SetObject(so, "_camera", cam);
@@ -85,11 +90,15 @@ namespace AirfixDogfighter.EditorTools
             SetObject(so, "_paintPose", paintPose);
             SetObject(so, "_modelPlane", modelPlane);
             SetObject(so, "_modelPlaneSpin", modelPlane.transform);
+            SetObject(so, "_modelSelector", modelSelector);
             so.ApplyModifiedPropertiesWithoutUndo();
 
             // Işık / ortam
-            RenderSettings.ambientMode = AmbientMode.Flat;
-            RenderSettings.ambientLight = new Color(0.34f, 0.29f, 0.24f);
+            // Daha karanlık, sıcak ortam: lamba ışığı belirgin, köşeler vignette ile kararır
+            RenderSettings.ambientMode = AmbientMode.Trilight;
+            RenderSettings.ambientSkyColor = new Color(0.3f, 0.32f, 0.36f);
+            RenderSettings.ambientEquatorColor = new Color(0.26f, 0.21f, 0.17f);
+            RenderSettings.ambientGroundColor = new Color(0.12f, 0.09f, 0.07f);
             RenderSettings.fog = false;
             RenderSettings.skybox = null;
 
@@ -97,12 +106,202 @@ namespace AirfixDogfighter.EditorTools
             bool saved = EditorSceneManager.SaveScene(scene, MainMenuScenePath);
             string build = RegisterBuildScenes();
             Debug.Log("[Airfix] Ana menü sahnesi " + (saved ? "kuruldu: " + MainMenuScenePath : "KAYDEDİLEMEDİ") +
-                      "\n  İstasyonlar: " + play.name + ", " + paint.name + ", " + books.name + "\n  " + build);
+                      "\n  İstasyonlar: " + play.name + ", " + paint.name + ", " + books.name + "\n  " + build +
+                      "\n  Uçak modelleri: " + modelInfo);
         }
 
         private static Material MenuMat(string name, Color color, float smoothness = 0.25f)
         {
             return GetOrCreateMaterial(MenuMaterialFolder, name, color, LitShader, smoothness);
+        }
+
+        // ---------------------------------------------------------------- Dokulu materyaller (düz plastik görünümü yerine)
+
+        private const string VictorianFolder = "Assets/Victorian Interiors";
+        private enum ProcKind { Wood, Plaster, Cork }
+
+        /// <summary>
+        /// URP Lit menü materyali: Victorian Interiors paketindeki <paramref name="victorianSource"/> materyalinin albedo, normal,
+        /// metalik/pürüzlülük ve AO dokularını kopyalar (tint + tiling ile). Kaynak yoksa prosedürel albedo + yükseklikten normal üretir.
+        /// Her kurulumda yeniden uygulanır (eski düz renkli Menu_* materyalleri de güncellenir).
+        /// </summary>
+        private static Material TexturedMenuMat(string name, string victorianSource, Color tint, Vector2 tiling, float smoothness, ProcKind fallback)
+        {
+            Material m = MenuMat(name, tint, smoothness);
+            Material src = string.IsNullOrEmpty(victorianSource) ? null : FindVictorianMaterial(victorianSource);
+            Texture albedo = null, normal = null, mask = null, ao = null;
+            if (src != null)
+            {
+                albedo = TexOf(src, "_BaseMap", "_MainTex");
+                normal = TexOf(src, "_BumpMap");
+                mask = TexOf(src, "_MetallicGlossMap");
+                ao = TexOf(src, "_OcclusionMap");
+            }
+            if (albedo == null) ProceduralTextures(name, fallback, out albedo, out normal);
+
+            m.SetColor("_BaseColor", tint);
+            m.SetTexture("_BaseMap", albedo);
+            m.SetTexture("_MainTex", albedo);
+            m.SetTextureScale("_BaseMap", tiling);
+            SetMap(m, "_BumpMap", normal, "_NORMALMAP");
+            SetMap(m, "_MetallicGlossMap", mask, "_METALLICSPECGLOSSMAP");
+            SetMap(m, "_OcclusionMap", ao, "_OCCLUSIONMAP");
+            if (normal != null) m.SetFloat("_BumpScale", 1f);
+            if (mask != null && src != null)
+            {
+                m.SetFloat("_Smoothness", src.HasProperty("_Smoothness") ? src.GetFloat("_Smoothness") : smoothness);
+                if (src.HasProperty("_SmoothnessTextureChannel")) m.SetFloat("_SmoothnessTextureChannel", src.GetFloat("_SmoothnessTextureChannel"));
+                m.SetFloat("_Metallic", 0f);
+            }
+            else
+            {
+                m.SetFloat("_Smoothness", smoothness);
+            }
+            EditorUtility.SetDirty(m);
+            return m;
+        }
+
+        private static void SetMap(Material m, string prop, Texture tex, string keyword)
+        {
+            m.SetTexture(prop, tex);
+            if (tex != null) m.EnableKeyword(keyword);
+            else m.DisableKeyword(keyword);
+        }
+
+        private static Texture TexOf(Material m, params string[] props)
+        {
+            for (int i = 0; i < props.Length; i++)
+            {
+                if (m.HasProperty(props[i]) && m.GetTexture(props[i]) != null) return m.GetTexture(props[i]);
+            }
+            return null;
+        }
+
+        private static Material FindVictorianMaterial(string name)
+        {
+            if (!AssetDatabase.IsValidFolder(VictorianFolder)) return null;
+            foreach (string guid in AssetDatabase.FindAssets(name + " t:Material", new[] { VictorianFolder }))
+            {
+                string path = AssetDatabase.GUIDToAssetPath(guid);
+                if (System.IO.Path.GetFileNameWithoutExtension(path) == name) return AssetDatabase.LoadAssetAtPath<Material>(path);
+            }
+            return null;
+        }
+
+        /// <summary>256² prosedürel gri tonlu albedo + aynı desenden "grayscale → normal" içe aktarılan yükseklik haritası (mobil için küçük).</summary>
+        private static void ProceduralTextures(string name, ProcKind kind, out Texture albedo, out Texture normal)
+        {
+            const int size = 256;
+            string albedoPath = MenuMaterialFolder + "/" + name + "_Albedo.png";
+            string heightPath = MenuMaterialFolder + "/" + name + "_Height.png";
+            EnsureFolder(MenuMaterialFolder);
+
+            var rng = new System.Random(name.GetHashCode());
+            var height = new float[size * size];
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    float u = x / (float)size, v = y / (float)size, h;
+                    switch (kind)
+                    {
+                        case ProcKind.Wood:
+                            float grain = Mathf.PerlinNoise(u * 3f, v * 40f) * 0.6f + Mathf.PerlinNoise(u * 12f, v * 120f) * 0.4f;
+                            h = 0.5f + 0.5f * Mathf.Sin((v * 18f + grain * 4f) * Mathf.PI);
+                            break;
+                        case ProcKind.Cork:
+                            h = Mathf.PerlinNoise(u * 24f, v * 24f) * 0.5f + Mathf.PerlinNoise(u * 70f, v * 70f) * 0.5f;
+                            break;
+                        default:
+                            h = Mathf.PerlinNoise(u * 8f, v * 8f) * 0.5f + Mathf.PerlinNoise(u * 40f, v * 40f) * 0.5f;
+                            break;
+                    }
+                    height[y * size + x] = h;
+                }
+            }
+            if (kind == ProcKind.Cork)
+            {
+                // Mantar granülleri: koyu benekler (çukur)
+                for (int i = 0; i < 2600; i++)
+                {
+                    int cx = rng.Next(size), cy = rng.Next(size), r = 1 + rng.Next(3);
+                    for (int dy = -r; dy <= r; dy++)
+                    for (int dx = -r; dx <= r; dx++)
+                    {
+                        if (dx * dx + dy * dy > r * r) continue;
+                        int idx = ((cy + dy + size) % size) * size + (cx + dx + size) % size;
+                        height[idx] *= 0.35f;
+                    }
+                }
+            }
+
+            var a = new Texture2D(size, size, TextureFormat.RGB24, false);
+            var hTex = new Texture2D(size, size, TextureFormat.RGB24, false);
+            var px = new Color[size * size];
+            for (int i = 0; i < px.Length; i++) { float l = Mathf.Lerp(0.55f, 1f, height[i]); px[i] = new Color(l, l, l); }
+            a.SetPixels(px);
+            for (int i = 0; i < px.Length; i++) px[i] = new Color(height[i], height[i], height[i]);
+            hTex.SetPixels(px);
+            System.IO.File.WriteAllBytes(albedoPath, a.EncodeToPNG());
+            System.IO.File.WriteAllBytes(heightPath, hTex.EncodeToPNG());
+            Object.DestroyImmediate(a);
+            Object.DestroyImmediate(hTex);
+
+            AssetDatabase.ImportAsset(albedoPath);
+            AssetDatabase.ImportAsset(heightPath);
+            if (AssetImporter.GetAtPath(heightPath) is TextureImporter ti)
+            {
+                ti.textureType = TextureImporterType.NormalMap;
+                ti.convertToNormalmap = true;
+                ti.heightmapScale = kind == ProcKind.Cork ? 0.12f : 0.06f;
+                ti.SaveAndReimport();
+            }
+            albedo = AssetDatabase.LoadAssetAtPath<Texture2D>(albedoPath);
+            normal = AssetDatabase.LoadAssetAtPath<Texture2D>(heightPath);
+        }
+
+        /// <summary>Mobil dostu global URP Volume: hafif Bloom, Vignette, ACES tonemapping (profil Materials/MainMenu altında).</summary>
+        private static void BuildMenuVolume()
+        {
+            string path = MenuMaterialFolder + "/Menu_PostProcess.asset";
+            var profile = AssetDatabase.LoadAssetAtPath<VolumeProfile>(path);
+            if (profile == null)
+            {
+                EnsureFolder(MenuMaterialFolder);
+                profile = ScriptableObject.CreateInstance<VolumeProfile>();
+                AssetDatabase.CreateAsset(profile, path);
+            }
+
+            Bloom bloom = GetOrAddOverride<Bloom>(profile);
+            bloom.threshold.Override(1.05f);
+            bloom.intensity.Override(0.35f);
+            bloom.scatter.Override(0.6f);
+            bloom.highQualityFiltering.Override(false);   // mobil: düşük kaliteli filtre
+
+            Vignette vignette = GetOrAddOverride<Vignette>(profile);
+            vignette.color.Override(Color.black);
+            vignette.intensity.Override(0.32f);
+            vignette.smoothness.Override(0.45f);
+
+            Tonemapping tone = GetOrAddOverride<Tonemapping>(profile);
+            tone.mode.Override(TonemappingMode.ACES);
+            EditorUtility.SetDirty(profile);
+            AssetDatabase.SaveAssets();
+
+            var go = new GameObject("PostProcess Volume");
+            var volume = go.AddComponent<Volume>();
+            volume.isGlobal = true;
+            volume.priority = 1f;
+            volume.sharedProfile = profile;
+        }
+
+        private static T GetOrAddOverride<T>(VolumeProfile profile) where T : VolumeComponent
+        {
+            if (profile.TryGet(out T existing)) return existing;
+            T c = profile.Add<T>(true);
+            c.name = typeof(T).Name;
+            AssetDatabase.AddObjectToAsset(c, profile);   // alt nesne olarak profile asset'ine kaydedilir
+            return c;
         }
 
         private static Camera BuildMenuCamera(out Transform overviewPose)
@@ -121,37 +320,65 @@ namespace AirfixDogfighter.EditorTools
             camGo.transform.SetPositionAndRotation(overviewPose.position, overviewPose.rotation);
             camGo.AddComponent<AudioListener>();
             camGo.AddComponent<PhysicsRaycaster>();   // 3D istasyonlara dokunma / tıklama
+            cam.allowHDR = true;                       // bloom + ACES için
+            UniversalAdditionalCameraData urp = cam.GetUniversalAdditionalCameraData();
+            urp.renderPostProcessing = true;
+            urp.antialiasing = AntialiasingMode.None;  // mobil: post AA kapalı
             return cam;
         }
 
+        /// <summary>
+        /// Işık kurgusu: sıcak masa lambası (anahtar ışık, yumuşak gölgeli spot) + pencereden soğuk, hafif dolgu ışığı
+        /// (yönlü, yumuşak gölgeli ana ışık). Pencere duvarda soğuk ışık saçan bir cam olarak görünür.
+        /// </summary>
         private static void BuildMenuLights(Transform root, Material metal, Material darkWood)
         {
-            var sunGo = new GameObject("Window Light");
-            var sun = sunGo.AddComponent<Light>();
-            sun.type = LightType.Directional;
-            sun.color = new Color(1f, 0.92f, 0.8f);
-            sun.intensity = 0.9f;
-            sun.shadows = LightShadows.Soft;
-            sunGo.transform.rotation = Quaternion.Euler(52f, -35f, 0f);
+            // --- Pencere (sol arka duvar): çerçeve + soğuk ışıklı cam + kayıtlar
+            var windowPos = new Vector3(-2.05f, 1.7f, 0.74f);
+            Material glass = GetOrCreateEmissiveMaterial(MenuMaterialFolder, "Menu_WindowGlass", new Color(0.62f, 0.76f, 0.95f), 1.6f);
+            Transform window = Empty(root, "Window", windowPos);
+            Part(window, PrimitiveType.Cube, "Glass", Vector3.zero, Vector3.zero, new Vector3(0.8f, 1.0f, 0.01f), glass, false);
+            Part(window, PrimitiveType.Cube, "Frame_Top", new Vector3(0f, 0.52f, -0.01f), Vector3.zero, new Vector3(0.9f, 0.06f, 0.05f), darkWood);
+            Part(window, PrimitiveType.Cube, "Frame_Bottom", new Vector3(0f, -0.52f, -0.02f), Vector3.zero, new Vector3(0.96f, 0.06f, 0.08f), darkWood);
+            Part(window, PrimitiveType.Cube, "Frame_Left", new Vector3(-0.43f, 0f, -0.01f), Vector3.zero, new Vector3(0.05f, 1.0f, 0.05f), darkWood);
+            Part(window, PrimitiveType.Cube, "Frame_Right", new Vector3(0.43f, 0f, -0.01f), Vector3.zero, new Vector3(0.05f, 1.0f, 0.05f), darkWood);
+            Part(window, PrimitiveType.Cube, "Mullion_V", new Vector3(0f, 0f, -0.01f), Vector3.zero, new Vector3(0.025f, 1.0f, 0.03f), darkWood, false);
+            Part(window, PrimitiveType.Cube, "Mullion_H", new Vector3(0f, 0.1f, -0.01f), Vector3.zero, new Vector3(0.8f, 0.025f, 0.03f), darkWood, false);
 
-            // Masa lambası (gölgesiz spot; mobil)
+            // --- Pencereden soğuk dolgu (ana yönlü ışık, yumuşak gölge)
+            var fillGo = new GameObject("Window Fill Light");
+            var fill = fillGo.AddComponent<Light>();
+            fill.type = LightType.Directional;
+            fill.color = new Color(0.68f, 0.8f, 1f);
+            fill.intensity = 0.45f;
+            fill.shadows = LightShadows.Soft;
+            fill.shadowStrength = 0.45f;
+            fillGo.transform.rotation = Quaternion.LookRotation(new Vector3(2f, -1.1f, -0.9f));
+
+            // --- Masa lambası
             Transform lamp = Empty(root, "DeskLamp", new Vector3(1.08f, DeskTop, 0.45f));
             Part(lamp, PrimitiveType.Cylinder, "Base", new Vector3(0f, 0.01f, 0f), Vector3.zero, new Vector3(0.16f, 0.01f, 0.16f), darkWood);
             Part(lamp, PrimitiveType.Cylinder, "Arm1", new Vector3(0f, 0.2f, -0.04f), new Vector3(-12f, 0f, 0f), new Vector3(0.018f, 0.2f, 0.018f), metal);
             Part(lamp, PrimitiveType.Cylinder, "Arm2", new Vector3(-0.08f, 0.44f, -0.14f), new Vector3(-50f, 40f, 0f), new Vector3(0.016f, 0.13f, 0.016f), metal);
             Part(lamp, PrimitiveType.Sphere, "Shade", new Vector3(-0.17f, 0.5f, -0.24f), new Vector3(30f, 0f, 0f), new Vector3(0.14f, 0.1f, 0.14f), darkWood);
+            Material bulb = GetOrCreateEmissiveMaterial(MenuMaterialFolder, "Menu_LampBulb", new Color(1f, 0.85f, 0.6f), 3f);
+            Part(lamp, PrimitiveType.Sphere, "Bulb", new Vector3(-0.17f, 0.465f, -0.24f), Vector3.zero, Vector3.one * 0.05f, bulb, false);
 
+            // --- Sıcak anahtar ışık: çalışma alanına vuran yumuşak gölgeli spot
             var spotGo = new GameObject("Lamp Light");
             spotGo.transform.SetParent(lamp, false);
-            spotGo.transform.localPosition = new Vector3(-0.17f, 0.46f, -0.24f);
-            spotGo.transform.rotation = Quaternion.LookRotation(new Vector3(-0.2f, DeskTop, -0.05f) - spotGo.transform.position);
+            spotGo.transform.localPosition = new Vector3(-0.17f, 0.44f, -0.24f);
+            spotGo.transform.rotation = Quaternion.LookRotation(new Vector3(-0.15f, DeskTop, 0f) - spotGo.transform.position);
             var spot = spotGo.AddComponent<Light>();
             spot.type = LightType.Spot;
-            spot.color = new Color(1f, 0.82f, 0.55f);
-            spot.intensity = 2.2f;
+            spot.color = new Color(1f, 0.78f, 0.5f);
+            spot.intensity = 3.2f;
             spot.range = 3.5f;
-            spot.spotAngle = 95f;
-            spot.shadows = LightShadows.None;
+            spot.spotAngle = 100f;
+            spot.innerSpotAngle = 45f;
+            spot.shadows = LightShadows.Soft;
+            spot.shadowStrength = 0.85f;
+            spot.shadowNearPlane = 0.05f;
         }
 
         private static void BuildEventSystem()
@@ -273,8 +500,14 @@ namespace AirfixDogfighter.EditorTools
             note.SetParent(station, false);
             note.position = worldPos;
             note.rotation = Quaternion.LookRotation(worldPos - CamOverviewPos) * Quaternion.Euler(0f, 0f, roll);
-            Part(note, PrimitiveType.Cube, "Paper", Vector3.zero, Vector3.zero, new Vector3(0.2f, 0.2f, 0.004f), paper, false);
-            Part(note, PrimitiveType.Cube, "PaperCurl", new Vector3(0f, -0.085f, -0.003f), new Vector3(-12f, 0f, 0f), new Vector3(0.2f, 0.03f, 0.003f), paper, false);
+            // Kâğıt artık lamba gölgesi düşürür; arkasında hafif kaydırılmış koyu "temas gölgesi" ve kıvrık alt kenar + köşe
+            Material curlUnder = MenuMat("Menu_StickyNoteUnder", new Color(0.86f, 0.72f, 0.2f), 0.1f);
+            Material noteShadow = MenuMat("Menu_StickyNoteShadow", new Color(0.05f, 0.035f, 0.02f), 0f);
+            Part(note, PrimitiveType.Cube, "ContactShadow", new Vector3(0.006f, -0.008f, 0.004f), Vector3.zero, new Vector3(0.2f, 0.2f, 0.001f), noteShadow, false);
+            Part(note, PrimitiveType.Cube, "Paper", new Vector3(0f, 0.012f, 0f), Vector3.zero, new Vector3(0.2f, 0.176f, 0.004f), paper, true);
+            Part(note, PrimitiveType.Cube, "PaperCurl", new Vector3(0f, -0.085f, -0.006f), new Vector3(-28f, 0f, 0f), new Vector3(0.2f, 0.03f, 0.003f), paper, true);
+            Part(note, PrimitiveType.Cube, "PaperCurlEdge", new Vector3(0f, -0.098f, -0.0125f), new Vector3(-55f, 0f, 0f), new Vector3(0.2f, 0.008f, 0.0025f), curlUnder, false);
+            Part(note, PrimitiveType.Cube, "CornerCurl", new Vector3(0.082f, -0.08f, -0.012f), new Vector3(-35f, 30f, 45f), new Vector3(0.035f, 0.035f, 0.002f), curlUnder, true);
             Part(note, PrimitiveType.Sphere, "Pin", new Vector3(0f, 0.08f, -0.006f), Vector3.zero, Vector3.one * 0.016f, pin);
             WorldText(note, "Label", label, new Vector3(0f, -0.006f, -0.004f), new Vector2(180f, 150f), 34, new Color(0.16f, 0.1f, 0.05f));
             var noteCollider = note.gameObject.AddComponent<BoxCollider>();   // nota dokunmak da istasyonu açar (olay ebeveyne çıkar)
@@ -347,7 +580,7 @@ namespace AirfixDogfighter.EditorTools
         // ---------------------------------------------------------------- İstasyon 2: boya kutuları + fırçalar + maket uçak (UÇAK & BOYA)
 
         private static Transform BuildPaintStation(Transform root, MainMenuController controller, Material paper, Material pin, Material stick,
-            Material metal, out PlanePaint modelPlane, out Transform paintPose)
+            Material metal, out PlanePaint modelPlane, out PlaneModelSelector modelSelector, out string modelInfo, out Transform paintPose)
         {
             Material mat = MenuMat("Menu_CuttingMat", new Color(0.16f, 0.22f, 0.28f), 0.15f);
             Material tin = MenuMat("Menu_PaintTin", new Color(0.78f, 0.77f, 0.72f), 0.6f);
@@ -413,6 +646,12 @@ namespace AirfixDogfighter.EditorTools
             pso.FindProperty("_materialPrefix").stringValue = "Menu_Plane";
             pso.FindProperty("_applySavedOnStart").boolValue = false;   // MainMenuController uygular
             pso.ApplyModifiedPropertiesWithoutUndo();
+
+            // Uçak modeli seçimi (Spitfire / Zero / P-38): prosedürel maket yalnızca prefab bulunamazsa görünür
+            modelSelector = plane.gameObject.AddComponent<PlaneModelSelector>();
+            modelInfo = AircraftModelBuilder.ConfigureImportedModels(modelSelector,
+                new[] { plane.Find("Visual").gameObject, plane.Find("Propeller").gameObject },
+                new Transform[0], null, null, modelPlane, false);   // MainMenuController.Start seçili modeli gösterir
 
             // Yakın çekim kamera duruşu: uçak ekranın solunda, sağda boya paneli
             Vector3 planeWorld = plane.position;
@@ -485,6 +724,78 @@ namespace AirfixDogfighter.EditorTools
             Transform pencil = Empty(root, "Pencil", new Vector3(0.05f, DeskTop + 0.005f, -0.42f), new Vector3(0f, 70f, 90f));
             Part(pencil, PrimitiveType.Cylinder, "Body", Vector3.zero, Vector3.zero, new Vector3(0.009f, 0.08f, 0.009f), MenuMat("Menu_Pencil", new Color(0.95f, 0.75f, 0.15f), 0.4f));
             Part(pencil, PrimitiveType.Cylinder, "Ferrule", new Vector3(0f, 0.085f, 0f), Vector3.zero, new Vector3(0.0095f, 0.006f, 0.0095f), metal);
+        }
+
+        /// <summary>
+        /// Maket yapım atmosferi (tıklanmaz, collider'sız): çelik cetvel, maket bıçağı, döküm çerçevesinden kopmuş parçalar
+        /// (kanat, gövde yarısı, pervane), boya paleti, kumaş bez (Victorian perde kumaşı) ve çıkartma (decal) kâğıdı.
+        /// </summary>
+        private static void BuildModelingDetails(Transform root, Material metal)
+        {
+            Material ink = MenuMat("Menu_RulerInk", new Color(0.08f, 0.07f, 0.06f), 0.2f);
+            Material grey = MenuMat("Menu_SprueGrey", new Color(0.55f, 0.57f, 0.55f), 0.35f);
+            Material white = MenuMat("Menu_PaletteWhite", new Color(0.93f, 0.92f, 0.88f), 0.55f);
+            Material blade = MenuMat("Menu_Blade", new Color(0.82f, 0.83f, 0.85f), 0.85f);
+            Material knifeGrip = MenuMat("Menu_KnifeGrip", new Color(0.12f, 0.2f, 0.42f), 0.45f);
+
+            // --- Çelik cetvel + mm/cm çizgileri
+            Transform ruler = Empty(root, "SteelRuler", new Vector3(-0.17f, DeskTop + 0.001f, -0.5f), new Vector3(0f, 4f, 0f));
+            Part(ruler, PrimitiveType.Cube, "Blade", Vector3.zero, Vector3.zero, new Vector3(0.32f, 0.0015f, 0.03f), metal);
+            for (int i = 0; i <= 30; i++)
+            {
+                float len = i % 10 == 0 ? 0.012f : (i % 5 == 0 ? 0.009f : 0.005f);
+                Part(ruler, PrimitiveType.Cube, "Tick_" + i, new Vector3(-0.15f + i * 0.01f, 0.0009f, 0.015f - len * 0.5f), Vector3.zero,
+                    new Vector3(0.0012f, 0.0004f, len), ink, false);
+            }
+
+            // --- Maket bıçağı (kalem tipi)
+            Transform knife = Empty(root, "HobbyKnife", new Vector3(0.3f, DeskTop + 0.006f, -0.52f), new Vector3(0f, -28f, 90f));
+            Part(knife, PrimitiveType.Cylinder, "Grip", Vector3.zero, Vector3.zero, new Vector3(0.011f, 0.05f, 0.011f), knifeGrip);
+            Part(knife, PrimitiveType.Cylinder, "Collet", new Vector3(0f, 0.058f, 0f), Vector3.zero, new Vector3(0.012f, 0.01f, 0.012f), metal);
+            Part(knife, PrimitiveType.Cube, "Blade", new Vector3(0f, 0.075f, 0f), new Vector3(0f, 0f, 8f), new Vector3(0.006f, 0.022f, 0.0008f), blade);
+
+            // --- Çerçeveden kopmuş maket parçaları
+            Transform parts = Empty(root, "LooseKitParts", new Vector3(-0.82f, DeskTop + 0.004f, -0.45f), new Vector3(0f, -15f, 0f));
+            Part(parts, PrimitiveType.Cube, "Wing", new Vector3(0f, 0f, 0f), new Vector3(0f, 10f, 0f), new Vector3(0.14f, 0.005f, 0.04f), grey);
+            Part(parts, PrimitiveType.Cube, "WingTip", new Vector3(0.075f, 0f, -0.003f), new Vector3(0f, 10f, 0f), new Vector3(0.02f, 0.0045f, 0.03f), grey);
+            Part(parts, PrimitiveType.Capsule, "FuselageHalf", new Vector3(0.02f, 0.006f, 0.07f), new Vector3(0f, 75f, 90f), new Vector3(0.025f, 0.06f, 0.012f), grey);
+            Transform prop = Empty(parts, "Propeller", new Vector3(-0.08f, 0.002f, 0.06f), new Vector3(0f, 30f, 0f));
+            for (int i = 0; i < 3; i++)
+            {
+                Part(prop, PrimitiveType.Cube, "Blade_" + i, Quaternion.Euler(0f, i * 120f, 0f) * new Vector3(0f, 0f, 0.016f),
+                    new Vector3(0f, i * 120f, 0f), new Vector3(0.006f, 0.002f, 0.03f), grey);
+            }
+            Part(prop, PrimitiveType.Cylinder, "Hub", Vector3.zero, Vector3.zero, new Vector3(0.01f, 0.003f, 0.01f), grey);
+
+            // --- Boya paleti + boya damlaları (3 desen rengi + beyaz)
+            Transform palette = Empty(root, "PaintPalette", new Vector3(0.66f, DeskTop + 0.002f, -0.44f), new Vector3(0f, 20f, 0f));
+            Part(palette, PrimitiveType.Cylinder, "Dish", Vector3.zero, Vector3.zero, new Vector3(0.14f, 0.002f, 0.1f), white);
+            PlanePaintScheme[] schemes = GameSettings.PaintSchemes;
+            for (int i = 0; i < schemes.Length; i++)
+            {
+                Material blob = MenuMat("Menu_Paint_" + i, schemes[i].Body, 0.55f);
+                Part(palette, PrimitiveType.Sphere, "Blob_" + i, new Vector3(-0.04f + i * 0.035f, 0.003f, 0.02f - (i % 2) * 0.03f), Vector3.zero,
+                    new Vector3(0.022f, 0.004f, 0.018f), blob, false);
+            }
+
+            // --- Kumaş bez (Victorian perde kumaşı; yoksa düz bez)
+            Material cloth = TexturedMenuMat("Menu_Cloth", "Curtains", new Color(0.9f, 0.85f, 0.8f), new Vector2(0.35f, 0.35f), 0.05f, ProcKind.Plaster);
+            Transform rag = Empty(root, "Rag", new Vector3(1.02f, DeskTop + 0.008f, -0.25f), new Vector3(0f, 25f, 0f));
+            Part(rag, PrimitiveType.Cube, "Fold_0", Vector3.zero, new Vector3(2f, 0f, 3f), new Vector3(0.16f, 0.008f, 0.12f), cloth);
+            Part(rag, PrimitiveType.Cube, "Fold_1", new Vector3(0.03f, 0.007f, 0.02f), new Vector3(-4f, 18f, -6f), new Vector3(0.11f, 0.007f, 0.08f), cloth);
+            Part(rag, PrimitiveType.Capsule, "Bunch", new Vector3(-0.05f, 0.01f, -0.03f), new Vector3(0f, 40f, 90f), new Vector3(0.03f, 0.05f, 0.022f), cloth);
+
+            // --- Çıkartma (decal) kâğıdı: rondeller
+            Transform decal = Empty(root, "DecalSheet", new Vector3(-0.42f, DeskTop + 0.001f, -0.2f), new Vector3(0f, -8f, 0f));
+            Part(decal, PrimitiveType.Cube, "Sheet", Vector3.zero, Vector3.zero, new Vector3(0.12f, 0.001f, 0.085f), MenuMat("Menu_DecalPaper", new Color(0.92f, 0.9f, 0.82f), 0.3f));
+            Material rBlue = MenuMat("Menu_RoundelBlue", new Color(0.12f, 0.2f, 0.45f), 0.3f);
+            Material rRed = MenuMat("Menu_RoundelRed", new Color(0.75f, 0.1f, 0.1f), 0.3f);
+            for (int i = 0; i < 3; i++)
+            {
+                var p = new Vector3(-0.035f + i * 0.035f, 0.0008f, 0.01f);
+                Part(decal, PrimitiveType.Cylinder, "Roundel_" + i, p, Vector3.zero, new Vector3(0.026f, 0.0004f, 0.026f), rBlue, false);
+                Part(decal, PrimitiveType.Cylinder, "RoundelDot_" + i, p + new Vector3(0f, 0.0004f, 0f), Vector3.zero, new Vector3(0.01f, 0.0004f, 0.01f), rRed, false);
+            }
         }
 
         private static AircraftPalette MenuPalette(string prefix, Color body, Color wing, Color control, Color accent)
@@ -962,7 +1273,44 @@ namespace AirfixDogfighter.EditorTools
             so.FindProperty("_materialPrefix").stringValue = "Plane_Player";
             so.FindProperty("_applySavedOnStart").boolValue = true;
             so.ApplyModifiedProperties();
-            return "PlanePaint eklendi (ana menüde seçilen desen açılışta uygulanır)";
+            return "PlanePaint eklendi (ana menüde seçilen desen açılışta uygulanır)\n  Uçak modeli: " + EnsurePlayerModel(player, paint);
+        }
+
+        /// <summary>
+        /// Oyuncu uçağına PlaneModelSelector: açılışta ana menüde seçilen uçağı (Spitfire / Zero / P-38) yükler, prosedürel
+        /// maketi gizler, pervaneleri döndürür ve WeaponSystem'in muzzle / roket noktalarını yeni modele taşır.
+        /// </summary>
+        private static string EnsurePlayerModel(GameObject player, PlanePaint paint)
+        {
+            var aircraft = player.GetComponent<AirfixDogfighter.Flight.AircraftController>();
+            var weapon = player.GetComponent<AirfixDogfighter.Combat.WeaponSystem>();
+
+            var muzzles = new List<Transform>();
+            Transform launcher = null;
+            if (weapon != null)
+            {
+                var wso = new SerializedObject(weapon);
+                SerializedProperty arr = wso.FindProperty("_muzzles");
+                for (int i = 0; arr != null && i < arr.arraySize; i++)
+                {
+                    if (arr.GetArrayElementAtIndex(i).objectReferenceValue is Transform t) muzzles.Add(t);
+                }
+                launcher = wso.FindProperty("_rocketLauncher").objectReferenceValue as Transform;
+            }
+
+            var hidden = new List<GameObject>();
+            Transform visual = player.transform.Find("Visual");
+            if (visual != null) hidden.Add(visual.gameObject);
+            if (aircraft != null && new SerializedObject(aircraft).FindProperty("_propeller").objectReferenceValue is Transform prop)
+            {
+                hidden.Add(prop.gameObject);
+            }
+
+            var selector = player.GetComponent<PlaneModelSelector>();
+            if (selector == null) selector = Undo.AddComponent<PlaneModelSelector>(player);
+            else Undo.RecordObject(selector, "Configure Plane Models");
+            string info = AircraftModelBuilder.ConfigureImportedModels(selector, hidden.ToArray(), muzzles.ToArray(), launcher, aircraft, paint, true);
+            return "PlaneModelSelector (" + muzzles.Count + " muzzle, roket " + (launcher != null ? "var" : "yok") + ") — " + info;
         }
 
         /// <summary>Build Settings: 0 = MainMenuWorkbench, 1 = VictorianAirfixBattle; diğer sahneler arkada korunur.</summary>

@@ -1944,16 +1944,6 @@ namespace AirfixDogfighter.EditorTools
             return "Global Volume: Bloom 1.1/0.35, ACES, sıcak Color Adjustments, Vignette 0.22 (" + VolumeProfilePath + "), " + cameraInfo + ".";
         }
 
-        /// <summary>Profilde yoksa bileşeni ekler ve profil asset'ine alt nesne olarak kaydeder (yoksa sahne yeniden açılınca kaybolur).</summary>
-        private static T GetOrAddOverride<T>(VolumeProfile profile) where T : VolumeComponent
-        {
-            if (profile.TryGet(out T component)) return component;
-            component = profile.Add<T>(false);
-            component.name = typeof(T).Name;
-            AssetDatabase.AddObjectToAsset(component, profile);
-            return component;
-        }
-
         /// <summary>Directional olmayan ışıkları sıcak altın tona çeker, menzil ve şiddetini artırır.</summary>
         private static int AccentLights(Transform root)
         {

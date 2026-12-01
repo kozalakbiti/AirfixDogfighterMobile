@@ -6,7 +6,8 @@ namespace AirfixDogfighter.UI
     /// <summary>
     /// Maketçi çalışma masası ana menüsü. 3D istasyonlar (MainMenuStation) tıklanınca:
     ///  • OYNA / GÖREVLER → savaş sahnesini yükler,
-    ///  • UÇAK &amp; BOYA → kamera maket uçağa yakınlaşır, 3 boya deseninden biri seçilir (PlayerPrefs'e kaydedilir),
+    ///  • UÇAK &amp; BOYA → kamera maket uçağa yakınlaşır; 3 uçak modelinden (Spitfire / Zero / P-38) ve 3 boya deseninden
+    ///    biri seçilir (ikisi de PlayerPrefs'e kaydedilir),
     ///  • AYARLAR → ses seviyesi ve kontrol ayarları penceresi.
     /// Arayüz Awake'te bir kez kodla kurulur; Update yalnızca kamera geçişi sürerken çalışır.
     /// </summary>
@@ -23,6 +24,8 @@ namespace AirfixDogfighter.UI
         [Header("Maket uçak")]
         [SerializeField] private PlanePaint _modelPlane;
         [SerializeField] private Transform _modelPlaneSpin;
+        [Tooltip("Standdaki maket uçağın modelini (Spitfire / Zero / P-38) değiştirir.")]
+        [SerializeField] private PlaneModelSelector _modelSelector;
         [SerializeField] private float _spinSpeed = 25f;
 
         [Header("Renkler")]
@@ -40,7 +43,9 @@ namespace AirfixDogfighter.UI
 
         private GameObject _hint, _paintPanel, _settingsPanel, _loading;
         private readonly Image[] _schemeFrames = new Image[3];
+        private readonly Image[] _modelFrames = new Image[3];
         private Text _schemeLabel, _volumeValue, _sensitivityValue;
+        private Toggle _invertToggle;
 
         private void Awake()
         {
@@ -59,6 +64,7 @@ namespace AirfixDogfighter.UI
 
         private void Start()
         {
+            if (_modelSelector != null) _modelSelector.Show(GameSettings.PlaneModel);
             if (_modelPlane != null) _modelPlane.Apply(GameSettings.PlanePaint);
             RefreshScheme(GameSettings.PlanePaint);
         }
@@ -100,6 +106,7 @@ namespace AirfixDogfighter.UI
                 case MainMenuStationKind.Settings:
                     _state = MenuState.Settings;
                     _hint.SetActive(false);
+                    _invertToggle.SetIsOnWithoutNotify(GameSettings.InvertY); // kayıtla senkron tik
                     _settingsPanel.SetActive(true);
                     break;
             }
@@ -137,13 +144,30 @@ namespace AirfixDogfighter.UI
             RefreshScheme(index);
         }
 
+        private void SelectModel(int index)
+        {
+            GameSettings.PlaneModel = index;
+            GameSettings.Save();
+            if (_modelSelector != null) _modelSelector.Show(index);
+            RefreshScheme(GameSettings.PlanePaint);
+        }
+
+        /// <summary>Seçim çerçevelerini ve "Seçili: uçak • desen" etiketini günceller (yalnızca seçim değişince).</summary>
         private void RefreshScheme(int index)
         {
+            int model = GameSettings.PlaneModel;
             for (int i = 0; i < _schemeFrames.Length; i++)
             {
                 if (_schemeFrames[i] != null) _schemeFrames[i].color = i == index ? _selectedColor : _panelColor;
             }
-            if (_schemeLabel != null) _schemeLabel.text = "Seçili: " + GameSettings.PaintSchemes[index].Name;
+            for (int i = 0; i < _modelFrames.Length; i++)
+            {
+                if (_modelFrames[i] != null) _modelFrames[i].color = i == model ? _selectedColor : _panelColor;
+            }
+            if (_schemeLabel != null)
+            {
+                _schemeLabel.text = "Seçili: " + GameSettings.PlaneModelNames[model] + "  •  " + GameSettings.PaintSchemes[index].Name;
+            }
         }
 
         // ---------------------------------------------------------------- Arayüz (Awake'te bir kez)
@@ -173,29 +197,41 @@ namespace AirfixDogfighter.UI
         private void BuildPaintPanel(RectTransform safe)
         {
             var right = new Vector2(1f, 0.5f);
-            Image panel = UiFactory.MakeImage(safe, "PaintPanel", right, new Vector2(-300f, 0f), new Vector2(520f, 760f), _panelColor);
+            Image panel = UiFactory.MakeImage(safe, "PaintPanel", right, new Vector2(-300f, 0f), new Vector2(520f, 900f), _panelColor);
             Transform p = panel.transform;
             var top = new Vector2(0.5f, 1f);
-            UiFactory.MakeText(p, "Title", "BOYA DESENİ SEÇ", 44, _paperColor, TextAnchor.MiddleCenter, top, new Vector2(0f, -60f), new Vector2(480f, 70f));
 
+            // --- Uçak modeli (Spitfire / Zero / P-38)
+            UiFactory.MakeText(p, "ModelTitle", "UÇAK SEÇ", 40, _paperColor, TextAnchor.MiddleCenter, top, new Vector2(0f, -50f), new Vector2(480f, 60f));
+            string[] modelLabels = { "Spitfire", "Zero", "P-38\nLightning" };
+            for (int i = 0; i < GameSettings.PlaneModelNames.Length && i < _modelFrames.Length; i++)
+            {
+                int index = i;
+                Vector2 pos = new Vector2(-155f + i * 155f, -135f);
+                _modelFrames[i] = UiFactory.MakeImage(p, "ModelFrame_" + i, top, pos, new Vector2(150f, 104f), _panelColor);
+                UiFactory.MakeButton(p, "Model_" + i, modelLabels[i], top, pos, new Vector2(138f, 92f), _paperColor, _inkColor, 26, () => SelectModel(index));
+            }
+
+            // --- Boya / kaplama
+            UiFactory.MakeText(p, "Title", "BOYA DESENİ SEÇ", 40, _paperColor, TextAnchor.MiddleCenter, top, new Vector2(0f, -232f), new Vector2(480f, 60f));
             for (int i = 0; i < GameSettings.PaintSchemes.Length && i < _schemeFrames.Length; i++)
             {
                 int index = i;
                 PlanePaintScheme s = GameSettings.PaintSchemes[i];
-                Vector2 pos = new Vector2(0f, -175f - i * 150f);
+                Vector2 pos = new Vector2(0f, -325f - i * 118f);
 
                 // Seçim çerçevesi (seçili olan sarı yanar) + buton
-                _schemeFrames[i] = UiFactory.MakeImage(p, "Frame_" + i, top, pos, new Vector2(460f, 130f), _panelColor);
-                Button b = UiFactory.MakeButton(p, "Scheme_" + i, null, top, pos, new Vector2(444f, 114f), _paperColor, _inkColor, 30, () => SelectScheme(index));
+                _schemeFrames[i] = UiFactory.MakeImage(p, "Frame_" + i, top, pos, new Vector2(460f, 110f), _panelColor);
+                Button b = UiFactory.MakeButton(p, "Scheme_" + i, null, top, pos, new Vector2(444f, 96f), _paperColor, _inkColor, 30, () => SelectScheme(index));
                 Transform bt = b.transform;
                 UiFactory.MakeText(bt, "Name", (i + 1) + ". " + s.Name, 32, _inkColor, TextAnchor.MiddleLeft,
-                    new Vector2(0f, 0.5f), new Vector2(170f, 0f), new Vector2(300f, 100f));
-                UiFactory.MakeImage(bt, "Swatch_Body", new Vector2(0f, 0.5f), new Vector2(40f, 0f), new Vector2(44f, 84f), s.Body);
-                UiFactory.MakeImage(bt, "Swatch_Wing", new Vector2(0f, 0.5f), new Vector2(82f, 0f), new Vector2(36f, 84f), s.Wing);
-                UiFactory.MakeImage(bt, "Swatch_Accent", new Vector2(0f, 0.5f), new Vector2(116f, 0f), new Vector2(28f, 84f), s.Accent);
+                    new Vector2(0f, 0.5f), new Vector2(170f, 0f), new Vector2(300f, 90f));
+                UiFactory.MakeImage(bt, "Swatch_Body", new Vector2(0f, 0.5f), new Vector2(40f, 0f), new Vector2(44f, 74f), s.Body);
+                UiFactory.MakeImage(bt, "Swatch_Wing", new Vector2(0f, 0.5f), new Vector2(82f, 0f), new Vector2(36f, 74f), s.Wing);
+                UiFactory.MakeImage(bt, "Swatch_Accent", new Vector2(0f, 0.5f), new Vector2(116f, 0f), new Vector2(28f, 74f), s.Accent);
             }
 
-            _schemeLabel = UiFactory.MakeText(p, "Selected", "", 28, _paperColor, TextAnchor.MiddleCenter, top, new Vector2(0f, -610f), new Vector2(480f, 50f), false);
+            _schemeLabel = UiFactory.MakeText(p, "Selected", "", 28, _paperColor, TextAnchor.MiddleCenter, top, new Vector2(0f, -700f), new Vector2(480f, 50f), false);
             UiFactory.MakeButton(p, "Back", "◀  Masaya Dön", new Vector2(0.5f, 0f), new Vector2(0f, 60f), new Vector2(360f, 84f),
                 _selectedColor, _inkColor, 32, Back);
             _paintPanel = panel.gameObject;
@@ -226,9 +262,8 @@ namespace AirfixDogfighter.UI
             UiFactory.MakeSlider(p, "SensSlider", top, new Vector2(0f, -360f), new Vector2(700f, 56f), GameSettings.MinSensitivity, GameSettings.MaxSensitivity,
                 GameSettings.JoystickSensitivity, trackColor, fillColor, _inkColor, OnSensitivityChanged);
 
-            UiFactory.MakeToggle(p, "InvertY", top, new Vector2(-320f, -450f), 56f, GameSettings.InvertY, _inkColor, _selectedColor, OnInvertChanged);
-            UiFactory.MakeText(p, "InvertLabel", "Yukarı/Aşağı Ters (uçak kumandası gibi)", 32, _inkColor, TextAnchor.MiddleLeft,
-                top, new Vector2(60f, -450f), new Vector2(680f, 56f));
+            _invertToggle = UiFactory.MakeLabeledToggle(p, "InvertY", top, new Vector2(-320f, -450f), 56f, GameSettings.InvertY, _inkColor, _selectedColor,
+                "Yukarı/Aşağı Ters (uçak kumandası gibi)", 32, _inkColor, 650f, OnInvertChanged);
 
             UiFactory.MakeButton(p, "Close", "Kaydet ve Kapat", new Vector2(0.5f, 0f), new Vector2(0f, 70f), new Vector2(400f, 88f),
                 _inkColor, _paperColor, 34, Back);
@@ -251,7 +286,11 @@ namespace AirfixDogfighter.UI
             OnSensitivityLabel(v);
         }
 
-        private static void OnInvertChanged(bool on) => GameSettings.InvertY = on;
+        private static void OnInvertChanged(bool on)
+        {
+            GameSettings.InvertY = on;
+            GameSettings.Save(); // anında kalıcı
+        }
 
         private void OnVolumeLabel(float v) => _volumeValue.text = "%" + Mathf.RoundToInt(v * 100f);
 

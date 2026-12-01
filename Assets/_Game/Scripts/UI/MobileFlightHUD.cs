@@ -60,6 +60,7 @@ namespace AirfixDogfighter.UI
         [SerializeField] private Color _panelColor = new Color(0f, 0f, 0f, 0.4f);
 
         private VirtualJoystick _joystick;
+        private System.Action _onControlsChanged;
         private HoldButton _boostButton;
         private HoldButton _brakeButton;
         private HoldButton _fireButton;
@@ -102,6 +103,24 @@ namespace AirfixDogfighter.UI
             EnsureEventSystem();
             CreateSprites();
             BuildHud();
+            _onControlsChanged = ApplyControlSettings;
+        }
+
+        private void OnEnable()
+        {
+            ApplyControlSettings();
+            GameSettings.ControlsChanged += _onControlsChanged;
+        }
+
+        private void OnDisable()
+        {
+            GameSettings.ControlsChanged -= _onControlsChanged;
+        }
+
+        // Yukarı/Aşağı Ters ayarını uçağa ilet (açılışta + ana menü / duraklat Ayarlar'da değişince).
+        private void ApplyControlSettings()
+        {
+            if (_aircraft != null) _aircraft.SetPlayerInvertY(GameSettings.InvertY);
         }
 
         private void OnDestroy()

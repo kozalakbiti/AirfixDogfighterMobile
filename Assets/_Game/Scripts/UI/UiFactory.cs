@@ -170,5 +170,20 @@ namespace AirfixDogfighter.UI
             if (onChanged != null) toggle.onValueChanged.AddListener(onChanged);
             return toggle;
         }
+
+        /// <summary>
+        /// Etiketli toggle: etiket toggle'ın çocuğudur ve raycast alır, böylece yazıya dokunmak da tiki değiştirir
+        /// (yalnızca küçük kutuya isabet etmek gerekmez).
+        /// </summary>
+        public static Toggle MakeLabeledToggle(Transform parent, string name, Vector2 anchor, Vector2 position, float boxSize,
+            bool value, Color box, Color check, string label, int fontSize, Color labelColor, float labelWidth, UnityAction<bool> onChanged)
+        {
+            Toggle toggle = MakeToggle(parent, name, anchor, position, boxSize, value, box, check, onChanged);
+            float gap = boxSize * 0.3f;
+            Text t = MakeText(toggle.transform, "Label", label, fontSize, labelColor, TextAnchor.MiddleLeft, new Vector2(0.5f, 0.5f),
+                new Vector2(boxSize * 0.5f + gap + labelWidth * 0.5f, 0f), new Vector2(labelWidth, boxSize));
+            t.raycastTarget = true;
+            return toggle;
+        }
     }
 }

@@ -129,6 +129,7 @@ namespace AirfixDogfighter.Flight
         private Vector2 _mobileStick;
         private bool _mobileBoost;
         private bool _mobileBrake;
+        private bool _playerInvertY;
 
         private Vector2 _rawInput;
         private Vector2 _smoothedInput;
@@ -200,6 +201,12 @@ namespace AirfixDogfighter.Flight
             _mobileStick = stick;
             _mobileBoost = boost;
             _mobileBrake = brake;
+        }
+
+        /// <summary>Oyuncu ayarı: yukarı/aşağı ters (uçak kumandası gibi). UI ayar değişince çağırır; her kare değil.</summary>
+        public void SetPlayerInvertY(bool invert)
+        {
+            _playerInvertY = invert;
         }
 
         /// <summary>Sıkışma kurtarma: uçağı bulunduğu yerin biraz yukarısına, yatay konuma alır (H tuşu / DÜZELT).</summary>
@@ -345,7 +352,8 @@ namespace AirfixDogfighter.Flight
 
             stick.x = Mathf.Clamp(stick.x, -1f, 1f);
             stick.y = Mathf.Clamp(stick.y, -1f, 1f);
-            if (_invertPitch) stick.y = -stick.y;
+            // Inspector ters ayarı XOR oyuncu ayarı (AYARLAR → Yukarı/Aşağı Ters): joystick, klavye ve gamepad için tek nokta
+            if (_invertPitch != _playerInvertY) stick.y = -stick.y;
 
             _rawInput = stick;
             _boostHeld = boost;

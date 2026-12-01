@@ -33,6 +33,10 @@ namespace AirfixDogfighter.UI
         private const string SensitivityKey = "Airfix_JoystickSensitivity";
         private const string InvertYKey = "Airfix_InvertY";
         private const string PaintKey = "Airfix_PlanePaint";
+        private const string PlaneModelKey = "Airfix_PlaneModel";
+
+        /// <summary>UÇAK &amp; BOYA istasyonundaki uçak modelleri (PlaneModelSelector girişleriyle aynı sıra).</summary>
+        public static readonly string[] PlaneModelNames = { "Spitfire", "Zero", "P-38 Lightning" };
 
         public const float MinSensitivity = 0.5f;
         public const float MaxSensitivity = 1.5f;
@@ -57,22 +61,40 @@ namespace AirfixDogfighter.UI
             }
         }
 
+        /// <summary>Kontrol ayarları (hassasiyet / Y ters) değişince tetiklenir; oyun içi Ayarlar'dan canlı güncelleme için.</summary>
+        public static event System.Action ControlsChanged;
+
         public static float JoystickSensitivity
         {
             get => Mathf.Clamp(PlayerPrefs.GetFloat(SensitivityKey, 1f), MinSensitivity, MaxSensitivity);
-            set => PlayerPrefs.SetFloat(SensitivityKey, Mathf.Clamp(value, MinSensitivity, MaxSensitivity));
+            set
+            {
+                PlayerPrefs.SetFloat(SensitivityKey, Mathf.Clamp(value, MinSensitivity, MaxSensitivity));
+                ControlsChanged?.Invoke();
+            }
         }
 
         public static bool InvertY
         {
             get => PlayerPrefs.GetInt(InvertYKey, 0) != 0;
-            set => PlayerPrefs.SetInt(InvertYKey, value ? 1 : 0);
+            set
+            {
+                PlayerPrefs.SetInt(InvertYKey, value ? 1 : 0);
+                ControlsChanged?.Invoke();
+            }
         }
 
         public static int PlanePaint
         {
             get => Mathf.Clamp(PlayerPrefs.GetInt(PaintKey, 0), 0, PaintSchemes.Length - 1);
             set => PlayerPrefs.SetInt(PaintKey, Mathf.Clamp(value, 0, PaintSchemes.Length - 1));
+        }
+
+        /// <summary>Seçili uçak modeli indeksi (0 = Spitfire, 1 = Zero, 2 = P-38 Lightning).</summary>
+        public static int PlaneModel
+        {
+            get => Mathf.Clamp(PlayerPrefs.GetInt(PlaneModelKey, 0), 0, PlaneModelNames.Length - 1);
+            set => PlayerPrefs.SetInt(PlaneModelKey, Mathf.Clamp(value, 0, PlaneModelNames.Length - 1));
         }
 
         /// <summary>Kayıtlı ses seviyesini AudioListener'a uygular (sahne açılışında bir kez).</summary>
