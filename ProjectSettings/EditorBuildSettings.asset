@@ -6,6 +6,12 @@ EditorBuildSettings:
   serializedVersion: 2
   m_Scenes:
   - enabled: 1
+    path: Assets/_Game/Scenes/MainMenuWorkbench.unity
+    guid: c8c95b0aeb79f4b43aad37f2087907fc
+  - enabled: 1
+    path: Assets/_Game/Scenes/VictorianAirfixBattle.unity
+    guid: 70433fd179700d349827a11f52b1c190
+  - enabled: 1
     path: Assets/Scenes/SampleScene.unity
     guid: 99c9720ab356a0642a771bea13969a05
   m_configObjects:

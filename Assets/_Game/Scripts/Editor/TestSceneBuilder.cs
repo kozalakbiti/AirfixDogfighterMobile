@@ -33,7 +33,6 @@ namespace AirfixDogfighter.EditorTools
 
         private static readonly Vector3 PlayerStartPosition = new Vector3(0f, 5f, 0f);
 
-        [MenuItem("Airfix/Test Sahnesini Kur")]
         public static void BuildTestScene()
         {
             Undo.IncrementCurrentGroup();

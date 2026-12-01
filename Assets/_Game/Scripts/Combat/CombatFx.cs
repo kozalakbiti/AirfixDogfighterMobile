@@ -67,8 +67,18 @@ namespace AirfixDogfighter.Combat
             fx._sparks.Emit(count);
         }
 
+        /// <summary>Her patlamada (roket, düşman ölümü) çağrılır: nokta + ölçek. Ses sistemi dinler.</summary>
+        public static event System.Action<Vector3, float> ExplosionPlayed;
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetStatics()
+        {
+            ExplosionPlayed = null;
+        }
+
         public static void PlayExplosion(Vector3 point, float scale, Color debrisColor, int debrisCount)
         {
+            ExplosionPlayed?.Invoke(point, scale);
             CombatFx fx = Instance;
             if (fx == null) return;
 

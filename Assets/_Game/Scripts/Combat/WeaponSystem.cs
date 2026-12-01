@@ -58,6 +58,12 @@ namespace AirfixDogfighter.Combat
         [SerializeField] private Material _rocketTrailMaterial;
         [SerializeField] private Color _rocketExplosionColor = new Color(0.25f, 0.25f, 0.25f);
 
+        [Header("Power-Up")]
+        [Tooltip("Süper makineli tüfek etkinken ateş hızı ve mermi hasarı çarpanı.")]
+        [SerializeField] private float _superGunMultiplier = 2f;
+        [Tooltip("Hızlı roket paketi etkinken roket bekleme süresi (sn).")]
+        [SerializeField] private float _rapidRocketCooldown = 0.3f;
+
         [Header("Çarpışma")]
         [SerializeField] private LayerMask _hitMask = ~0;
 
@@ -102,6 +108,29 @@ namespace AirfixDogfighter.Combat
         private float _fireTimer;
         private float _rocketCooldownTimer;
         private int _muzzleIndex;
+        private float _superGunTimer;
+        private float _rapidRocketTimer;
+
+        /// <summary>Her makineli tüfek mermisi çıktığında (ses için).</summary>
+        public event System.Action BulletFired;
+        /// <summary>Her roket fırlatıldığında (ses için).</summary>
+        public event System.Action RocketFired;
+
+        public float SuperGunRemaining => _superGunTimer;
+        public float RapidRocketRemaining => _rapidRocketTimer;
+
+        /// <summary>Kırmızı kutu: süre boyunca ateş hızı ve hasar ×_superGunMultiplier.</summary>
+        public void ApplySuperGun(float duration)
+        {
+            _superGunTimer = Mathf.Max(_superGunTimer, duration);
+        }
+
+        /// <summary>Sarı kutu: roket beklemesini sıfırlar, süre boyunca hızlı (neredeyse beklemesiz) roket.</summary>
+        public void ApplyRapidRockets(float duration)
+        {
+            _rapidRocketTimer = Mathf.Max(_rapidRocketTimer, duration);
+            _rocketCooldownTimer = 0f;
+        }
 
         /// <summary>Auto-aim'in o an yöneldiği hedef (balon, kule, uçak, tank, asker) — yoksa null.</summary>
         public ITargetable AimTarget { get; private set; }
@@ -158,12 +187,15 @@ namespace AirfixDogfighter.Combat
             AimTarget = FindTarget(_transform.position, _transform.forward, _aimAssistAngle, _aimAssistRange);
 
             if (_rocketCooldownTimer > 0f) _rocketCooldownTimer -= dt;
+            if (_superGunTimer > 0f) _superGunTimer -= dt;
+            if (_rapidRocketTimer > 0f) _rapidRocketTimer -= dt;
 
             if (_fireHeld && canFire)
             {
                 _fireTimer -= dt;
                 int shots = 0;
-                float interval = 1f / Mathf.Max(0.1f, _fireRate);
+                float rate = _superGunTimer > 0f ? _fireRate * _superGunMultiplier : _fireRate;
+                float interval = 1f / Mathf.Max(0.1f, rate);
                 while (_fireTimer <= 0f && shots < MaxShotsPerFrame)
                 {
                     FireBullet();
@@ -265,6 +297,7 @@ namespace AirfixDogfighter.Combat
             UpdateTracer(bullet.Visual, origin, direction);
             bullet.Visual.gameObject.SetActive(true);
             _activeBullets++;
+            BulletFired?.Invoke();
         }
 
         private void SimulateBullets(float dt)
@@ -301,7 +334,8 @@ namespace AirfixDogfighter.Combat
         {
             if (DamageableRegistry.TryGet(hit.collider, out IDamageable damageable))
             {
-                damageable.TakeDamage(_bulletDamage, hit.point, hit.normal);
+                float damage = _superGunTimer > 0f ? _bulletDamage * _superGunMultiplier : _bulletDamage;
+                damageable.TakeDamage(damage, hit.point, hit.normal);
             }
             else
             {
@@ -336,7 +370,7 @@ namespace AirfixDogfighter.Combat
         {
             if (_activeRockets >= _rockets.Length) return;
 
-            _rocketCooldownTimer = _rocketCooldown;
+            _rocketCooldownTimer = _rapidRocketTimer > 0f ? Mathf.Min(_rapidRocketCooldown, _rocketCooldown) : _rocketCooldown;
 
             Vector3 origin = _rocketLauncher != null ? _rocketLauncher.position : _transform.TransformPoint(0f, -0.35f, 0.8f);
             Vector3 direction = _transform.forward;
@@ -352,6 +386,7 @@ namespace AirfixDogfighter.Combat
             rocket.Trail.Clear();
             rocket.Trail.emitting = true;
             _activeRockets++;
+            RocketFired?.Invoke();
         }
 
         private void SimulateRockets(float dt)

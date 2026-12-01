@@ -16,6 +16,8 @@ namespace AirfixDogfighter.UI
 
         private RectTransform _rectTransform;
         private int _pointerId = int.MinValue;
+        private float _sensitivity = 1f;   // ana menü AYARLAR: joystick hassasiyeti
+        private bool _invertY;              // ana menü AYARLAR: yukarı/aşağı ters
 
         public Vector2 Value { get; private set; }
         public bool IsHeld => _pointerId != int.MinValue;
@@ -23,6 +25,8 @@ namespace AirfixDogfighter.UI
         private void Awake()
         {
             _rectTransform = (RectTransform)transform;
+            _sensitivity = GameSettings.JoystickSensitivity;
+            _invertY = GameSettings.InvertY;
         }
 
         public void Configure(RectTransform handle, float radius)
@@ -77,7 +81,10 @@ namespace AirfixDogfighter.UI
             else
             {
                 // Ölü bölge sonrası 0-1 aralığına yeniden ölçekle.
-                Value = value / magnitude * Mathf.InverseLerp(_deadZone, 1f, magnitude);
+                Vector2 v = value / magnitude * (Mathf.InverseLerp(_deadZone, 1f, magnitude) * _sensitivity);
+                if (v.sqrMagnitude > 1f) v.Normalize();
+                if (_invertY) v.y = -v.y;
+                Value = v;
             }
         }
 

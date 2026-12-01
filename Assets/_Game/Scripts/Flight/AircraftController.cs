@@ -230,6 +230,15 @@ namespace AirfixDogfighter.Flight
             if (_health <= 0f) Die();
         }
 
+        /// <summary>Canı en fazla MaxHealth'e kadar yeniler (tamir kutusu). Uçuş durumunu etkilemez.</summary>
+        public void Heal(float amount)
+        {
+            if (_isDestroyed || amount <= 0f) return;
+
+            _health = Mathf.Min(_maxHealth, _health + amount);
+            HealthChanged?.Invoke(_health, _maxHealth);
+        }
+
         public void ResetAircraft(Vector3 position, Quaternion rotation)
         {
             _isDestroyed = false;
