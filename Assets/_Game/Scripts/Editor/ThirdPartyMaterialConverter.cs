@@ -90,7 +90,11 @@ namespace AirfixDogfighter.EditorTools
                     foreach (Material m in r.sharedMaterials)
                     {
                         if (m == null || !seen.Add(m)) continue;
-                        if (m.shader != null && m.shader.name == UrpLitName) continue;
+                        if (m.shader != null && m.shader.name == UrpLitName)
+                        {
+                            if (RepairRsgMaterial(m, notes)) converted++;   // önceki dönüşümden kalan beyaz P-38 vb.
+                            continue;
+                        }
 
                         string path = AssetDatabase.GetAssetPath(m);
                         if (!path.EndsWith(".mat", StringComparison.OrdinalIgnoreCase))
@@ -100,13 +104,122 @@ namespace AirfixDogfighter.EditorTools
                         }
                         string old = m.shader != null ? m.shader.name : "<null>";
                         Convert(m, lit);
+                        RepairRsgMaterial(m, notes);
                         converted++;
                         notes.Add(prefab.name + ": " + m.name + " → URP Lit (eski: " + old + ")");
                     }
                 }
             }
+
+            // Prefab'ta kullanılmayan diğer P-38 kaplamaları (Skin02–04) da aynı şekilde onarılır
+            foreach (string guid in AssetDatabase.FindAssets("M_RSG_ t:Material", new[] { "Assets" }))
+            {
+                var m = AssetDatabase.LoadAssetAtPath<Material>(AssetDatabase.GUIDToAssetPath(guid));
+                if (m == null || !seen.Add(m) || m.shader == null) continue;
+                if (m.shader.name != UrpLitName)
+                {
+                    if (!AssetDatabase.GetAssetPath(m).Contains("/RetroStyleGames/WW2Assets/Airplanes/")) continue;
+                    Convert(m, lit);
+                }
+                if (RepairRsgMaterial(m, notes)) converted++;
+            }
             if (converted > 0) AssetDatabase.SaveAssets();
             return converted;
+        }
+
+        private static void DisableEmission(Material material)
+        {
+            material.DisableKeyword("_EMISSION");
+            material.SetColor("_EmissionColor", Color.black);
+            material.globalIlluminationFlags = MaterialGlobalIlluminationFlags.EmissiveIsBlack;
+        }
+
+        /// <summary>
+        /// RetroStyleGames (P-38) materyalleri: paketin Textures klasöründen adla eşleşen dokuları URP Lit'e açıkça bağlar —
+        /// M_RSG_X_SkinNN → T_RSG_X_SkinNN_BC (_BaseMap), T_RSG_X_N (_BumpMap, normal map olarak içe aktarılır),
+        /// T_RSG_X_SkinNN_SS (_MetallicGlossMap; boya için koyu R = düşük metalik, alfa = pürüzsüzlük). Metalik iş akışı,
+        /// BaseColor beyaz (1,1,1,1), emisyon kapalı. Cam materyali saydam kalır, yalnızca emisyonu kapanır.
+        /// </summary>
+        private static bool RepairRsgMaterial(Material m, List<string> notes)
+        {
+            string path = AssetDatabase.GetAssetPath(m);
+            if (!path.Contains("/RetroStyleGames/WW2Assets/Airplanes/") || !m.name.StartsWith("M_RSG_", StringComparison.Ordinal)) return false;
+
+            Undo.RecordObject(m, "Repair RSG Material");
+            DisableEmission(m);
+
+            if (m.name.EndsWith("_Glass", StringComparison.Ordinal))
+            {
+                m.SetFloat("_WorkflowMode", 1f);
+                m.DisableKeyword("_SPECULAR_SETUP");
+                m.DisableKeyword("_METALLICSPECGLOSSMAP");
+                m.SetFloat("_Metallic", 0f);
+                m.SetFloat("_Smoothness", 0.95f);
+                EditorUtility.SetDirty(m);
+                notes.Add(m.name + ": cam — emisyon kapatıldı");
+                return true;
+            }
+
+            // Klasör: .../P38_Lightning/Materials/M_RSG_Plane_P38_Lightning_Skin01.mat → .../P38_Lightning/Textures/
+            string materialsDir = System.IO.Path.GetDirectoryName(path).Replace('\\', '/');
+            string texDir = System.IO.Path.GetDirectoryName(materialsDir).Replace('\\', '/') + "/Textures";
+            string baseName = "T_" + m.name.Substring(2);                     // T_RSG_Plane_P38_Lightning_Skin01
+            int skinCut = baseName.LastIndexOf("_Skin", StringComparison.Ordinal);
+            string modelName = skinCut > 0 ? baseName.Substring(0, skinCut) : baseName;   // T_RSG_Plane_P38_Lightning
+
+            Texture2D albedo = LoadTex(texDir, baseName + "_BC");
+            Texture2D normal = LoadTex(texDir, modelName + "_N");
+            Texture2D ss = LoadTex(texDir, baseName + "_SS");
+            if (albedo == null)
+            {
+                notes.Add(m.name + ": " + texDir + "/" + baseName + "_BC bulunamadı — dokular bağlanamadı");
+                EditorUtility.SetDirty(m);
+                return true;
+            }
+            if (normal != null) EnsureNormalMapImport(normal);
+
+            // Metalik iş akışı (specular kurulum + beyaz _SpecColor modeli soluk/beyaz gösteriyordu)
+            m.SetFloat("_WorkflowMode", 1f);
+            m.DisableKeyword("_SPECULAR_SETUP");
+            m.SetColor("_BaseColor", Color.white);
+            m.SetTexture("_BaseMap", albedo);
+            m.SetTexture("_MainTex", albedo);
+            m.SetTextureScale("_BaseMap", Vector2.one);
+            m.SetTextureOffset("_BaseMap", Vector2.zero);
+
+            m.SetTexture("_BumpMap", normal);
+            m.SetFloat("_BumpScale", 1f);
+            if (normal != null) m.EnableKeyword("_NORMALMAP"); else m.DisableKeyword("_NORMALMAP");
+
+            m.SetTexture("_MetallicGlossMap", ss);
+            m.SetTexture("_SpecGlossMap", null);
+            m.SetFloat("_Metallic", 0f);
+            m.SetFloat("_SmoothnessTextureChannel", 0f);   // pürüzsüzlük = haritanın alfa kanalı
+            m.SetFloat("_Smoothness", 0.8f);                // haritadaki pürüzsüzlüğü biraz yumuşat (mobilde parlama yok)
+            if (ss != null) m.EnableKeyword("_METALLICSPECGLOSSMAP"); else m.DisableKeyword("_METALLICSPECGLOSSMAP");
+
+            EditorUtility.SetDirty(m);
+            notes.Add(m.name + ": _BaseMap=" + albedo.name + ", _BumpMap=" + (normal != null ? normal.name : "-") +
+                      ", _MetallicGlossMap=" + (ss != null ? ss.name : "-") + ", BaseColor beyaz, emisyon kapalı");
+            return true;
+        }
+
+        private static Texture2D LoadTex(string dir, string name)
+        {
+            foreach (string ext in new[] { ".png", ".tga", ".tif", ".psd", ".jpg" })
+            {
+                var t = AssetDatabase.LoadAssetAtPath<Texture2D>(dir + "/" + name + ext);
+                if (t != null) return t;
+            }
+            return null;
+        }
+
+        private static void EnsureNormalMapImport(Texture2D tex)
+        {
+            if (!(AssetImporter.GetAtPath(AssetDatabase.GetAssetPath(tex)) is TextureImporter ti)) return;
+            if (ti.textureType == TextureImporterType.NormalMap) return;
+            ti.textureType = TextureImporterType.NormalMap;
+            ti.SaveAndReimport();
         }
 
         private static bool NeedsConversion(Material material)
@@ -197,6 +310,10 @@ namespace AirfixDogfighter.EditorTools
                 material.SetTexture("_EmissionMap", emissionMap);
                 material.SetColor("_EmissionColor", Color.white);
                 material.EnableKeyword("_EMISSION");
+            }
+            else
+            {
+                DisableEmission(material);   // eski shader'dan kalan _EMISSION + beyaz renk modeli bembeyaz parlatır
             }
 
             EditorUtility.SetDirty(material);

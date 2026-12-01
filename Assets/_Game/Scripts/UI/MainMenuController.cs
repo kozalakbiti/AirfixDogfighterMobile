@@ -1,3 +1,4 @@
+using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
 
@@ -28,11 +29,7 @@ namespace AirfixDogfighter.UI
         [SerializeField] private PlaneModelSelector _modelSelector;
         [SerializeField] private float _spinSpeed = 25f;
 
-        [Header("Renkler")]
-        [SerializeField] private Color _panelColor = new Color(0.12f, 0.08f, 0.05f, 0.92f);
-        [SerializeField] private Color _paperColor = new Color(1f, 0.89f, 0.35f, 1f);
-        [SerializeField] private Color _inkColor = new Color(0.16f, 0.1f, 0.05f, 1f);
-        [SerializeField] private Color _selectedColor = new Color(0.98f, 0.78f, 0.2f, 1f);
+        // Renkler UiFactory temasından gelir (koyu yarı saydam cam + amber/altın); eski sarı kâğıt renkleri kaldırıldı.
 
         private MenuState _state = MenuState.Idle;
         private Transform _cameraTransform;
@@ -44,7 +41,7 @@ namespace AirfixDogfighter.UI
         private GameObject _hint, _paintPanel, _settingsPanel, _loading;
         private readonly Image[] _schemeFrames = new Image[3];
         private readonly Image[] _modelFrames = new Image[3];
-        private Text _schemeLabel, _volumeValue, _sensitivityValue;
+        private TMP_Text _schemeLabel, _volumeValue, _sensitivityValue;
         private Toggle _invertToggle;
 
         private void Awake()
@@ -158,11 +155,11 @@ namespace AirfixDogfighter.UI
             int model = GameSettings.PlaneModel;
             for (int i = 0; i < _schemeFrames.Length; i++)
             {
-                if (_schemeFrames[i] != null) _schemeFrames[i].color = i == index ? _selectedColor : _panelColor;
+                if (_schemeFrames[i] != null) _schemeFrames[i].color = i == index ? UiFactory.Gold : Color.clear;
             }
             for (int i = 0; i < _modelFrames.Length; i++)
             {
-                if (_modelFrames[i] != null) _modelFrames[i].color = i == model ? _selectedColor : _panelColor;
+                if (_modelFrames[i] != null) _modelFrames[i].color = i == model ? UiFactory.Gold : Color.clear;
             }
             if (_schemeLabel != null)
             {
@@ -179,16 +176,17 @@ namespace AirfixDogfighter.UI
             var center = new Vector2(0.5f, 0.5f);
 
             // Alt ipucu
-            Image hint = UiFactory.MakeImage(safe, "Hint", new Vector2(0.5f, 0f), new Vector2(0f, 70f), new Vector2(1100f, 84f), _panelColor);
-            UiFactory.MakeText(hint.transform, "Text", "Bir sarı nota dokun:  OYNA  •  UÇAK & BOYA  •  AYARLAR", 34, _paperColor,
+            Image hint = UiFactory.MakeImage(safe, "Hint", new Vector2(0.5f, 0f), new Vector2(0f, 70f), new Vector2(1100f, 84f), UiFactory.Glass);
+            UiFactory.AddFrame(hint);
+            UiFactory.MakeText(hint.transform, "Text", "Masadaki bir karta dokun:  OYNA  •  UÇAK & BOYA  •  AYARLAR", 32, UiFactory.Cream,
                 TextAnchor.MiddleCenter, center, Vector2.zero, new Vector2(1080f, 84f));
             _hint = hint.gameObject;
 
             BuildPaintPanel(safe);
             BuildSettingsPanel(canvas);
 
-            Image loading = UiFactory.MakeFill(canvas, "Loading", new Color(0.05f, 0.03f, 0.02f, 0.85f));
-            UiFactory.MakeText(loading.transform, "Text", "Görev yükleniyor...", 56, _paperColor, TextAnchor.MiddleCenter,
+            Image loading = UiFactory.MakeFill(canvas, "Loading", new Color(0.04f, 0.05f, 0.07f, 0.88f));
+            UiFactory.MakeText(loading.transform, "Text", "Görev yükleniyor...", 56, UiFactory.Cream, TextAnchor.MiddleCenter,
                 center, Vector2.zero, new Vector2(900f, 120f));
             _loading = loading.gameObject;
             _loading.SetActive(false);
@@ -196,44 +194,61 @@ namespace AirfixDogfighter.UI
 
         private void BuildPaintPanel(RectTransform safe)
         {
-            var right = new Vector2(1f, 0.5f);
-            Image panel = UiFactory.MakeImage(safe, "PaintPanel", right, new Vector2(-300f, 0f), new Vector2(520f, 900f), _panelColor);
+            // Panel: sağa yaslı, 600 genişlik; dikeyde güvenli alanın tamamına 24 px kenar boşluğuyla yayılır
+            // (sabit 900 yükseklik geniş telefonlarda ekran yüksekliğini aşıp başlığı kesiyordu). İçerik ≈ 820 px.
+            const float panelWidth = 600f, pad = 30f;
+            Image panel = UiFactory.MakeImage(safe, "PaintPanel", new Vector2(1f, 0.5f), Vector2.zero, new Vector2(panelWidth, 0f), UiFactory.Glass);
+            RectTransform pr = panel.rectTransform;
+            pr.anchorMin = new Vector2(1f, 0f);
+            pr.anchorMax = new Vector2(1f, 1f);
+            pr.sizeDelta = new Vector2(panelWidth, -48f);
+            pr.anchoredPosition = new Vector2(-panelWidth * 0.5f - 24f, 0f);
+            UiFactory.AddFrame(panel);
             Transform p = panel.transform;
             var top = new Vector2(0.5f, 1f);
+            float inner = panelWidth - pad * 2f;   // 540
 
             // --- Uçak modeli (Spitfire / Zero / P-38)
-            UiFactory.MakeText(p, "ModelTitle", "UÇAK SEÇ", 40, _paperColor, TextAnchor.MiddleCenter, top, new Vector2(0f, -50f), new Vector2(480f, 60f));
+            UiFactory.MakeText(p, "ModelTitle", "UÇAK SEÇ", 40, UiFactory.Gold, TextAnchor.MiddleCenter, top, new Vector2(0f, -(pad + 32f)), new Vector2(inner, 60f));
             string[] modelLabels = { "Spitfire", "Zero", "P-38\nLightning" };
+            const float modelW = 170f, modelGap = 15f;
             for (int i = 0; i < GameSettings.PlaneModelNames.Length && i < _modelFrames.Length; i++)
             {
                 int index = i;
-                Vector2 pos = new Vector2(-155f + i * 155f, -135f);
-                _modelFrames[i] = UiFactory.MakeImage(p, "ModelFrame_" + i, top, pos, new Vector2(150f, 104f), _panelColor);
-                UiFactory.MakeButton(p, "Model_" + i, modelLabels[i], top, pos, new Vector2(138f, 92f), _paperColor, _inkColor, 26, () => SelectModel(index));
+                Vector2 pos = new Vector2((i - 1) * (modelW + modelGap), -152f);
+                _modelFrames[i] = UiFactory.MakeImage(p, "ModelFrame_" + i, top, pos, new Vector2(modelW + 8f, 100f), Color.clear);
+                UiFactory.MakeButton(p, "Model_" + i, modelLabels[i], top, pos, new Vector2(modelW, 92f), UiFactory.ButtonDark, UiFactory.Cream, 26, () => SelectModel(index));
             }
 
             // --- Boya / kaplama
-            UiFactory.MakeText(p, "Title", "BOYA DESENİ SEÇ", 40, _paperColor, TextAnchor.MiddleCenter, top, new Vector2(0f, -232f), new Vector2(480f, 60f));
+            UiFactory.MakeText(p, "Title", "BOYA DESENİ SEÇ", 40, UiFactory.Gold, TextAnchor.MiddleCenter, top, new Vector2(0f, -250f), new Vector2(inner, 60f));
+            const float swatchArea = 150f, textPad = 16f;
             for (int i = 0; i < GameSettings.PaintSchemes.Length && i < _schemeFrames.Length; i++)
             {
                 int index = i;
                 PlanePaintScheme s = GameSettings.PaintSchemes[i];
-                Vector2 pos = new Vector2(0f, -325f - i * 118f);
+                Vector2 pos = new Vector2(0f, -340f - i * 115f);
 
                 // Seçim çerçevesi (seçili olan sarı yanar) + buton
-                _schemeFrames[i] = UiFactory.MakeImage(p, "Frame_" + i, top, pos, new Vector2(460f, 110f), _panelColor);
-                Button b = UiFactory.MakeButton(p, "Scheme_" + i, null, top, pos, new Vector2(444f, 96f), _paperColor, _inkColor, 30, () => SelectScheme(index));
+                _schemeFrames[i] = UiFactory.MakeImage(p, "Frame_" + i, top, pos, new Vector2(inner + 8f, 102f), Color.clear);
+                Button b = UiFactory.MakeButton(p, "Scheme_" + i, null, top, pos, new Vector2(inner, 94f), UiFactory.ButtonDark, UiFactory.Cream, 30, () => SelectScheme(index));
                 Transform bt = b.transform;
-                UiFactory.MakeText(bt, "Name", (i + 1) + ". " + s.Name, 32, _inkColor, TextAnchor.MiddleLeft,
-                    new Vector2(0f, 0.5f), new Vector2(170f, 0f), new Vector2(300f, 90f));
-                UiFactory.MakeImage(bt, "Swatch_Body", new Vector2(0f, 0.5f), new Vector2(40f, 0f), new Vector2(44f, 74f), s.Body);
-                UiFactory.MakeImage(bt, "Swatch_Wing", new Vector2(0f, 0.5f), new Vector2(82f, 0f), new Vector2(36f, 74f), s.Wing);
-                UiFactory.MakeImage(bt, "Swatch_Accent", new Vector2(0f, 0.5f), new Vector2(116f, 0f), new Vector2(28f, 74f), s.Accent);
+                // Önce renk kutucukları (sol 150 px), sonra metin: metin kutucukların sağından 16 px boşlukla başlar, üst üste binmez
+                UiFactory.MakeImage(bt, "Swatch_Body", new Vector2(0f, 0.5f), new Vector2(40f, 0f), new Vector2(44f, 70f), s.Body);
+                UiFactory.MakeImage(bt, "Swatch_Wing", new Vector2(0f, 0.5f), new Vector2(84f, 0f), new Vector2(36f, 70f), s.Wing);
+                UiFactory.MakeImage(bt, "Swatch_Accent", new Vector2(0f, 0.5f), new Vector2(120f, 0f), new Vector2(28f, 70f), s.Accent);
+                float textW = inner - swatchArea - textPad * 2f;   // 358
+                TMP_Text name = UiFactory.MakeText(bt, "Name", (i + 1) + ". " + s.Name, 30, UiFactory.Cream, TextAnchor.MiddleLeft,
+                    new Vector2(0f, 0.5f), new Vector2(swatchArea + textPad + textW * 0.5f, 0f), new Vector2(textW, 90f));
+                name.enableAutoSizing = true;   // uzun adlar tek satıra sığsın, soldan kesilmesin
+                name.fontSizeMin = 22f;
+                name.fontSizeMax = 30f;
             }
 
-            _schemeLabel = UiFactory.MakeText(p, "Selected", "", 28, _paperColor, TextAnchor.MiddleCenter, top, new Vector2(0f, -700f), new Vector2(480f, 50f), false);
-            UiFactory.MakeButton(p, "Back", "◀  Masaya Dön", new Vector2(0.5f, 0f), new Vector2(0f, 60f), new Vector2(360f, 84f),
-                _selectedColor, _inkColor, 32, Back);
+            _schemeLabel = UiFactory.MakeText(p, "Selected", "", 28, UiFactory.Muted, TextAnchor.MiddleCenter, top, new Vector2(0f, -690f), new Vector2(inner, 50f), false);
+            // Standart ASCII ok: özel ◀/◄ sembolü fontta yoktu (□ çıkıyordu)
+            UiFactory.MakeButton(p, "Back", "< Masaya Dön", new Vector2(0.5f, 0f), new Vector2(0f, 60f), new Vector2(360f, 84f),
+                UiFactory.ButtonDark, UiFactory.Gold, 32, Back);
             _paintPanel = panel.gameObject;
             _paintPanel.SetActive(false);
         }
@@ -242,31 +257,28 @@ namespace AirfixDogfighter.UI
         {
             var center = new Vector2(0.5f, 0.5f);
             Image dim = UiFactory.MakeFill(canvas, "SettingsDim", new Color(0f, 0f, 0f, 0.45f));
-            Image panel = UiFactory.MakeImage(dim.transform, "SettingsPanel", center, Vector2.zero, new Vector2(860f, 640f), _paperColor);
+            Image panel = UiFactory.MakeImage(dim.transform, "SettingsPanel", center, Vector2.zero, new Vector2(860f, 660f), UiFactory.Glass);
+            UiFactory.AddFrame(panel);
             Transform p = panel.transform;
             var top = new Vector2(0.5f, 1f);
-            var trackColor = new Color(0.55f, 0.45f, 0.25f, 1f);
-            var fillColor = new Color(0.35f, 0.42f, 0.22f, 1f);
 
-            UiFactory.MakeText(p, "Title", "AYARLAR", 54, _inkColor, TextAnchor.MiddleCenter, top, new Vector2(0f, -60f), new Vector2(800f, 80f));
+            UiFactory.MakeText(p, "Title", "AYARLAR", 54, UiFactory.Gold, TextAnchor.MiddleCenter, top, new Vector2(0f, -60f), new Vector2(800f, 80f));
 
-            // Ses seviyesi
-            UiFactory.MakeText(p, "VolumeLabel", "Ses Seviyesi", 34, _inkColor, TextAnchor.MiddleLeft, top, new Vector2(-150f, -160f), new Vector2(500f, 50f));
-            _volumeValue = UiFactory.MakeText(p, "VolumeValue", "", 34, _inkColor, TextAnchor.MiddleRight, top, new Vector2(230f, -160f), new Vector2(260f, 50f));
-            UiFactory.MakeSlider(p, "VolumeSlider", top, new Vector2(0f, -220f), new Vector2(700f, 56f), 0f, 1f, GameSettings.MasterVolume,
-                trackColor, fillColor, _inkColor, OnVolumeChanged);
+            // Ses seviyesi: başlık sol üstte, değer (%100) kaydırıcının sağ üstünde — tutamak yazıya binmez
+            Slider volume = UiFactory.MakeSlider(p, "VolumeSlider", top, new Vector2(0f, -215f), new Vector2(700f, 56f), 0f, 1f, GameSettings.MasterVolume,
+                UiFactory.SliderTrack, UiFactory.SliderFill, UiFactory.Cream, OnVolumeChanged);
+            _volumeValue = UiFactory.MakeSliderCaption(volume, "Ses Seviyesi", 32, UiFactory.Cream, UiFactory.Gold);
 
             // Kontroller: joystick hassasiyeti + Y ekseni
-            UiFactory.MakeText(p, "SensLabel", "Joystick Hassasiyeti", 34, _inkColor, TextAnchor.MiddleLeft, top, new Vector2(-150f, -300f), new Vector2(500f, 50f));
-            _sensitivityValue = UiFactory.MakeText(p, "SensValue", "", 34, _inkColor, TextAnchor.MiddleRight, top, new Vector2(230f, -300f), new Vector2(260f, 50f));
-            UiFactory.MakeSlider(p, "SensSlider", top, new Vector2(0f, -360f), new Vector2(700f, 56f), GameSettings.MinSensitivity, GameSettings.MaxSensitivity,
-                GameSettings.JoystickSensitivity, trackColor, fillColor, _inkColor, OnSensitivityChanged);
+            Slider sens = UiFactory.MakeSlider(p, "SensSlider", top, new Vector2(0f, -345f), new Vector2(700f, 56f), GameSettings.MinSensitivity, GameSettings.MaxSensitivity,
+                GameSettings.JoystickSensitivity, UiFactory.SliderTrack, UiFactory.SliderFill, UiFactory.Cream, OnSensitivityChanged);
+            _sensitivityValue = UiFactory.MakeSliderCaption(sens, "Joystick Hassasiyeti", 32, UiFactory.Cream, UiFactory.Gold);
 
-            _invertToggle = UiFactory.MakeLabeledToggle(p, "InvertY", top, new Vector2(-320f, -450f), 56f, GameSettings.InvertY, _inkColor, _selectedColor,
-                "Yukarı/Aşağı Ters (uçak kumandası gibi)", 32, _inkColor, 650f, OnInvertChanged);
+            _invertToggle = UiFactory.MakeLabeledToggle(p, "InvertY", top, new Vector2(-320f, -445f), 56f, GameSettings.InvertY, UiFactory.ButtonDark, UiFactory.Gold,
+                "Yukarı/Aşağı Ters (uçak kumandası gibi)", 32, UiFactory.Cream, 650f, OnInvertChanged);
 
             UiFactory.MakeButton(p, "Close", "Kaydet ve Kapat", new Vector2(0.5f, 0f), new Vector2(0f, 70f), new Vector2(400f, 88f),
-                _inkColor, _paperColor, 34, Back);
+                UiFactory.ButtonDark, UiFactory.Cream, 34, Back);
 
             OnVolumeLabel(GameSettings.MasterVolume);
             OnSensitivityLabel(GameSettings.JoystickSensitivity);
@@ -294,6 +306,6 @@ namespace AirfixDogfighter.UI
 
         private void OnVolumeLabel(float v) => _volumeValue.text = "%" + Mathf.RoundToInt(v * 100f);
 
-        private void OnSensitivityLabel(float v) => _sensitivityValue.text = v.ToString("0.0") + "×";
+        private void OnSensitivityLabel(float v) => _sensitivityValue.text = v.ToString("0.0") + "x";
     }
 }

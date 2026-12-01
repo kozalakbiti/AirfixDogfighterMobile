@@ -1,4 +1,5 @@
 using AirfixDogfighter.Core;
+using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
 
@@ -13,13 +14,11 @@ namespace AirfixDogfighter.UI
     {
         [SerializeField] private Vector2 _buttonPosition = new Vector2(-430f, -80f);
         [SerializeField] private float _buttonSize = 100f;
-        [SerializeField] private Color _panelColor = new Color(0.12f, 0.08f, 0.05f, 0.94f);
-        [SerializeField] private Color _paperColor = new Color(1f, 0.89f, 0.35f, 1f);
-        [SerializeField] private Color _inkColor = new Color(0.16f, 0.1f, 0.05f, 1f);
+        // Renkler UiFactory temasından (koyu yarı saydam cam + amber); sahnede kayıtlı eski sarı renkler artık kullanılmaz.
 
         private GameObject _pauseButton, _overlay, _mainView, _settingsView;
         private Slider _volumeSlider, _sensitivitySlider;
-        private Text _volumeValue, _sensitivityValue;
+        private TMP_Text _volumeValue, _sensitivityValue;
         private Toggle _invertToggle;
         private float _previousTimeScale = 1f;
 
@@ -111,21 +110,22 @@ namespace AirfixDogfighter.UI
             var center = new Vector2(0.5f, 0.5f);
 
             Button pause = UiFactory.MakeButton(safe, "PauseButton", "||", Vector2.one, _buttonPosition,
-                new Vector2(_buttonSize, _buttonSize), _panelColor, _paperColor, 46, Pause);
+                new Vector2(_buttonSize, _buttonSize), UiFactory.Glass, UiFactory.Cream, 46, Pause);
             _pauseButton = pause.gameObject;
 
-            Image dim = UiFactory.MakeFill(canvas, "PauseOverlay", new Color(0f, 0f, 0f, 0.55f));
-            Image panel = UiFactory.MakeImage(dim.transform, "Panel", center, Vector2.zero, new Vector2(640f, 700f), _paperColor);
+            Image dim = UiFactory.MakeFill(canvas, "PauseOverlay", new Color(0f, 0f, 0f, 0.5f));
+            Image panel = UiFactory.MakeImage(dim.transform, "Panel", center, Vector2.zero, new Vector2(640f, 700f), UiFactory.Glass);
+            UiFactory.AddFrame(panel);
             var top = new Vector2(0.5f, 1f);
             var size = new Vector2(480f, 100f);
 
-            // Ana görünüm: Devam Et -> Ayarlar -> Yeniden Başlat -> Ana Menüye Dön
+            // Ana görünüm: Devam Et -> Ayarlar -> Yeniden Başlat -> Ana Menüye Dön (koyu cam + amber vurgu)
             RectTransform main = UiFactory.MakeRect(panel.transform, "MainView", Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero);
-            UiFactory.MakeText(main, "Title", "DURAKLATILDI", 54, _inkColor, TextAnchor.MiddleCenter, top, new Vector2(0f, -70f), new Vector2(600f, 80f));
-            UiFactory.MakeButton(main, "Resume", "Devam Et", top, new Vector2(0f, -190f), size, _inkColor, _paperColor, 38, Resume);
-            UiFactory.MakeButton(main, "Settings", "Ayarlar", top, new Vector2(0f, -310f), size, _inkColor, _paperColor, 38, OpenSettings);
-            UiFactory.MakeButton(main, "Restart", "Yeniden Başlat", top, new Vector2(0f, -430f), size, _inkColor, _paperColor, 38, Restart);
-            UiFactory.MakeButton(main, "MainMenu", "Ana Menüye Dön", top, new Vector2(0f, -550f), size, _inkColor, _paperColor, 38, ToMainMenu);
+            UiFactory.MakeText(main, "Title", "DURAKLATILDI", 54, UiFactory.Gold, TextAnchor.MiddleCenter, top, new Vector2(0f, -70f), new Vector2(600f, 80f));
+            UiFactory.MakeButton(main, "Resume", "Devam Et", top, new Vector2(0f, -190f), size, UiFactory.ButtonDark, UiFactory.Cream, 38, Resume);
+            UiFactory.MakeButton(main, "Settings", "Ayarlar", top, new Vector2(0f, -310f), size, UiFactory.ButtonDark, UiFactory.Cream, 38, OpenSettings);
+            UiFactory.MakeButton(main, "Restart", "Yeniden Başlat", top, new Vector2(0f, -430f), size, UiFactory.ButtonDark, UiFactory.Cream, 38, Restart);
+            UiFactory.MakeButton(main, "MainMenu", "Ana Menüye Dön", top, new Vector2(0f, -550f), size, UiFactory.ButtonDark, UiFactory.Cream, 38, ToMainMenu);
             _mainView = main.gameObject;
 
             BuildSettingsView(panel.transform, top, size);
@@ -134,31 +134,28 @@ namespace AirfixDogfighter.UI
             _overlay.SetActive(false);
         }
 
-        /// <summary>Aynı sarı panel içinde Ayarlar alt görünümü (ana menüdeki AYARLAR ile aynı PlayerPrefs anahtarları — GameSettings).</summary>
+        /// <summary>Aynı koyu cam panel içinde Ayarlar alt görünümü (ana menüdeki AYARLAR ile aynı PlayerPrefs anahtarları — GameSettings).</summary>
         private void BuildSettingsView(Transform panel, Vector2 top, Vector2 buttonSize)
         {
-            var trackColor = new Color(0.55f, 0.45f, 0.25f, 1f);
-            var fillColor = new Color(0.35f, 0.42f, 0.22f, 1f);
             var sliderSize = new Vector2(540f, 56f);
 
             RectTransform s = UiFactory.MakeRect(panel, "SettingsView", Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero);
-            UiFactory.MakeText(s, "Title", "AYARLAR", 54, _inkColor, TextAnchor.MiddleCenter, top, new Vector2(0f, -70f), new Vector2(600f, 80f));
+            UiFactory.MakeText(s, "Title", "AYARLAR", 54, UiFactory.Gold, TextAnchor.MiddleCenter, top, new Vector2(0f, -70f), new Vector2(600f, 80f));
 
-            UiFactory.MakeText(s, "VolumeLabel", "Ses Seviyesi", 34, _inkColor, TextAnchor.MiddleLeft, top, new Vector2(-90f, -170f), new Vector2(360f, 50f));
-            _volumeValue = UiFactory.MakeText(s, "VolumeValue", "", 34, _inkColor, TextAnchor.MiddleRight, top, new Vector2(170f, -170f), new Vector2(200f, 50f));
-            _volumeSlider = UiFactory.MakeSlider(s, "VolumeSlider", top, new Vector2(0f, -230f), sliderSize, 0f, 1f, GameSettings.MasterVolume,
-                trackColor, fillColor, _inkColor, OnVolumeChanged);
+            // Başlık sol üstte, değer (%100 / 1,0x) kaydırıcının sağ üstünde: tutamak hiçbir değerde yazıya binmez
+            _volumeSlider = UiFactory.MakeSlider(s, "VolumeSlider", top, new Vector2(0f, -225f), sliderSize, 0f, 1f, GameSettings.MasterVolume,
+                UiFactory.SliderTrack, UiFactory.SliderFill, UiFactory.Cream, OnVolumeChanged);
+            _volumeValue = UiFactory.MakeSliderCaption(_volumeSlider, "Ses Seviyesi", 32, UiFactory.Cream, UiFactory.Gold);
 
-            UiFactory.MakeText(s, "SensLabel", "Kontrol Hassasiyeti", 34, _inkColor, TextAnchor.MiddleLeft, top, new Vector2(-90f, -320f), new Vector2(360f, 50f));
-            _sensitivityValue = UiFactory.MakeText(s, "SensValue", "", 34, _inkColor, TextAnchor.MiddleRight, top, new Vector2(170f, -320f), new Vector2(200f, 50f));
-            _sensitivitySlider = UiFactory.MakeSlider(s, "SensSlider", top, new Vector2(0f, -380f), sliderSize,
+            _sensitivitySlider = UiFactory.MakeSlider(s, "SensSlider", top, new Vector2(0f, -360f), sliderSize,
                 GameSettings.MinSensitivity, GameSettings.MaxSensitivity, GameSettings.JoystickSensitivity,
-                trackColor, fillColor, _inkColor, OnSensitivityChanged);
+                UiFactory.SliderTrack, UiFactory.SliderFill, UiFactory.Cream, OnSensitivityChanged);
+            _sensitivityValue = UiFactory.MakeSliderCaption(_sensitivitySlider, "Kontrol Hassasiyeti", 32, UiFactory.Cream, UiFactory.Gold);
 
-            _invertToggle = UiFactory.MakeLabeledToggle(s, "InvertY", top, new Vector2(-240f, -460f), 56f, GameSettings.InvertY,
-                _inkColor, _paperColor, "Yukarı/Aşağı Ters", 32, _inkColor, 420f, OnInvertChanged);
+            _invertToggle = UiFactory.MakeLabeledToggle(s, "InvertY", top, new Vector2(-240f, -455f), 56f, GameSettings.InvertY,
+                UiFactory.ButtonDark, UiFactory.Gold, "Yukarı/Aşağı Ters", 32, UiFactory.Cream, 420f, OnInvertChanged);
 
-            UiFactory.MakeButton(s, "Back", "Geri", top, new Vector2(0f, -575f), buttonSize, _inkColor, _paperColor, 38, CloseSettings);
+            UiFactory.MakeButton(s, "Back", "< Geri", top, new Vector2(0f, -575f), buttonSize, UiFactory.ButtonDark, UiFactory.Cream, 38, CloseSettings);
 
             _settingsView = s.gameObject;
             _settingsView.SetActive(false);
@@ -210,6 +207,6 @@ namespace AirfixDogfighter.UI
 
         private void SetVolumeLabel(float v) => _volumeValue.text = "%" + Mathf.RoundToInt(v * 100f);
 
-        private void SetSensitivityLabel(float v) => _sensitivityValue.text = v.ToString("0.0") + "×";
+        private void SetSensitivityLabel(float v) => _sensitivityValue.text = v.ToString("0.0") + "x";
     }
 }

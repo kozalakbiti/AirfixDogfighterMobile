@@ -12,6 +12,7 @@ namespace AirfixDogfighter.UI
     /// Bilgisayarda fareyle sürüklenerek de çalışır; klavye girişi AircraftController'da toplanır.
     /// </summary>
     [DisallowMultipleComponent]
+    [DefaultExecutionOrder(100)]   // LateUpdate'te nişangah, kameradan (varsayılan 0) sonra konumlansın
     public sealed class MobileFlightHUD : MonoBehaviour
     {
         private const float ReferenceWidth = 1920f;
@@ -27,9 +28,14 @@ namespace AirfixDogfighter.UI
         [Header("Davranış")]
         [Tooltip("Kapalıyken dokunmatik kontroller masaüstünde de görünür (fareyle test).")]
         [SerializeField] private bool _hideTouchControlsOnDesktop;
-        [Tooltip("Açıkken nişangah uçağın burnunun ilerisindeki noktayı takip eder; kapalıyken ekran merkezinde sabit.")]
-        [SerializeField] private bool _crosshairFollowsAim;
-        [SerializeField] private float _aimDistance = 60f;
+        // Not: alan adları bilinçli olarak yenilendi — sahnede kayıtlı eski değerler (takip kapalı / 60 m) geçersiz kalsın,
+        // yeni varsayılanlar (nişan hattında, 140 m ileride) uygulansın.
+        [Tooltip("Açıkken nişangah uçağın burnunun ilerisindeki nişan noktasını takip eder (gövdeyle üst üste binmez); kapalıyken ekran merkezinde sabit.")]
+        [SerializeField] private bool _crosshairOnAimLine = true;
+        [Tooltip("Nişan noktasının uçağın önündeki mesafesi (m).")]
+        [SerializeField] private float _crosshairAimDistance = 140f;
+        [Tooltip("Nişangah halkası çapı (1920x1080 referans px). Eskisi 96.")]
+        [SerializeField] private float _crosshairSize = 52f;
         [Tooltip("m/s -> gösterim birimi (3.6 = km/h).")]
         [SerializeField] private float _speedDisplayMultiplier = 3.6f;
 
@@ -77,6 +83,8 @@ namespace AirfixDogfighter.UI
 
         private Texture2D _discTexture;
         private Texture2D _ringTexture;
+        private Texture2D _thinRingTexture;
+        private Sprite _thinRingSprite;
         private Texture2D _solidTexture;
         private Sprite _discSprite;
         private Sprite _ringSprite;
@@ -127,6 +135,8 @@ namespace AirfixDogfighter.UI
         {
             DestroySafe(_discSprite);
             DestroySafe(_ringSprite);
+            DestroySafe(_thinRingSprite);
+            DestroySafe(_thinRingTexture);
             DestroySafe(_solidSprite);
             DestroySafe(_discTexture);
             DestroySafe(_ringTexture);
@@ -148,7 +158,12 @@ namespace AirfixDogfighter.UI
 
             UpdateWeapons();
             UpdateReadouts();
-            UpdateCrosshair();
+        }
+
+        // Kamera (ChaseCameraController.LateUpdate) hareket ettikten sonra: nişangah titremesin
+        private void LateUpdate()
+        {
+            if (_aircraft != null) UpdateCrosshair();
         }
 
         private void UpdateWeapons()
@@ -216,10 +231,10 @@ namespace AirfixDogfighter.UI
 
         private void UpdateCrosshair()
         {
-            if (!_crosshairFollowsAim || _camera == null) return;
+            if (!_crosshairOnAimLine || _camera == null) return;
 
             Transform aircraftTransform = _aircraft.transform;
-            Vector3 aimPoint = aircraftTransform.position + aircraftTransform.forward * _aimDistance;
+            Vector3 aimPoint = aircraftTransform.position + aircraftTransform.forward * _crosshairAimDistance;
             Vector3 screen = _camera.WorldToScreenPoint(aimPoint);
             if (screen.z <= 0f) return;
 
@@ -296,20 +311,23 @@ namespace AirfixDogfighter.UI
         private void BuildCrosshair()
         {
             Vector2 center = new Vector2(0.5f, 0.5f);
-            _crosshair = CreateRect("Crosshair", _canvasRect, center, center, new Vector2(96f, 96f));
+            float s = _crosshairSize;                 // 52 ≈ eski 96'nın %54'ü
+            _crosshair = CreateRect("Crosshair", _canvasRect, center, center, new Vector2(s, s));
 
-            const float tickOffset = 34f;
-            Vector2 horizontalTick = new Vector2(18f, 3f);
-            Vector2 verticalTick = new Vector2(3f, 18f);
+            // Oranlar eski tasarımla aynı (96'ya göre), çizgiler ince: halka ≈ 2 px, çentikler 2 px
+            float k = s / 96f;
+            float tickOffset = 34f * k + 12f * k;
+            Vector2 horizontalTick = new Vector2(18f * k, 2f);
+            Vector2 verticalTick = new Vector2(2f, 18f * k);
 
             _crosshairImages = new[]
             {
-                CreateImage("Ring", _crosshair, center, Vector2.zero, new Vector2(96f, 96f), _ringSprite, _accentColor),
-                CreateImage("Dot", _crosshair, center, Vector2.zero, new Vector2(8f, 8f), _discSprite, _accentColor),
-                CreateImage("TickL", _crosshair, center, new Vector2(-tickOffset - 12f, 0f), horizontalTick, _solidSprite, _accentColor),
-                CreateImage("TickR", _crosshair, center, new Vector2(tickOffset + 12f, 0f), horizontalTick, _solidSprite, _accentColor),
-                CreateImage("TickT", _crosshair, center, new Vector2(0f, tickOffset + 12f), verticalTick, _solidSprite, _accentColor),
-                CreateImage("TickB", _crosshair, center, new Vector2(0f, -tickOffset - 12f), verticalTick, _solidSprite, _accentColor)
+                CreateImage("Ring", _crosshair, center, Vector2.zero, new Vector2(s, s), _thinRingSprite, _accentColor),
+                CreateImage("Dot", _crosshair, center, Vector2.zero, new Vector2(5f, 5f), _discSprite, _accentColor),
+                CreateImage("TickL", _crosshair, center, new Vector2(-tickOffset, 0f), horizontalTick, _solidSprite, _accentColor),
+                CreateImage("TickR", _crosshair, center, new Vector2(tickOffset, 0f), horizontalTick, _solidSprite, _accentColor),
+                CreateImage("TickT", _crosshair, center, new Vector2(0f, tickOffset), verticalTick, _solidSprite, _accentColor),
+                CreateImage("TickB", _crosshair, center, new Vector2(0f, -tickOffset), verticalTick, _solidSprite, _accentColor)
             };
         }
 
@@ -460,6 +478,9 @@ namespace AirfixDogfighter.UI
         {
             _discTexture = CreateCircleTexture(128, 0f);
             _ringTexture = CreateCircleTexture(128, 0.86f);
+            // Nişangaha özel ince halka: 52 px'te ≈ 2 px çizgi (joystick/buton halkaları kalın kalır)
+            _thinRingTexture = CreateCircleTexture(128, 0.93f);
+            _thinRingSprite = Sprite.Create(_thinRingTexture, new Rect(0f, 0f, 128f, 128f), new Vector2(0.5f, 0.5f), 100f);
             _solidTexture = CreateSolidTexture();
 
             _discSprite = Sprite.Create(_discTexture, new Rect(0f, 0f, 128f, 128f), new Vector2(0.5f, 0.5f), 100f);

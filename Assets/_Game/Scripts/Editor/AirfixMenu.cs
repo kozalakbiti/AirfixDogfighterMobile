@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using AirfixDogfighter.UI;
+using TMPro;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -452,64 +453,101 @@ namespace AirfixDogfighter.EditorTools
             Part(title, PrimitiveType.Cylinder, "Roundel_White", new Vector3(0f, 0.2f, -0.009f), new Vector3(90f, 0f, 0f), new Vector3(0.095f, 0.004f, 0.095f), white, false);
             Part(title, PrimitiveType.Cylinder, "Roundel_Red", new Vector3(0f, 0.2f, -0.014f), new Vector3(90f, 0f, 0f), new Vector3(0.05f, 0.004f, 0.05f), red, false);
 
-            Text t = WorldText(title, "TitleText", "AIRFIX DOGFIGHTER", new Vector3(0f, 0f, -0.016f), new Vector2(1150f, 200f), 104,
+            // Gölge: aynı yazının koyu kopyası, biraz sağ-altta ve arkada (paylaşılan SDF materyaline dokunmadan)
+            WorldText(title, "TitleTextShadow", "AIRFIX DOGFIGHTER", new Vector3(0.004f, -0.004f, -0.0155f), new Vector2(1150f, 200f), 104,
+                new Color(0.15f, 0.03f, 0.02f, 0.9f));
+            WorldText(title, "TitleText", "AIRFIX DOGFIGHTER", new Vector3(0f, 0f, -0.016f), new Vector2(1150f, 200f), 104,
                 new Color(0.98f, 0.93f, 0.78f));
-            var shadow = t.gameObject.AddComponent<Shadow>();
-            shadow.effectColor = new Color(0.15f, 0.03f, 0.02f, 0.9f);
-            shadow.effectDistance = new Vector2(4f, -4f);
         }
 
-        /// <summary>Dünya uzayında tek bir Text (canvas ölçeği 1 px = 1 mm). Raycast'i kapalı; tıklamayı engellemez.</summary>
-        private static Text WorldText(Transform parent, string name, string value, Vector3 localPos, Vector2 size, int fontSize, Color color)
+        /// <summary>Koyu füme/lacivert yarı saydam cam (RGBA 18, 22, 30, 215), URP Lit Transparent, hafif parlak.</summary>
+        private static Material GlassCardMaterial()
         {
-            var go = new GameObject(name, typeof(RectTransform), typeof(Canvas), typeof(CanvasScaler));
+            Material m = MenuMat("Menu_CardGlass", new Color(18f / 255f, 22f / 255f, 30f / 255f, 215f / 255f), 0.75f);
+            m.SetColor("_BaseColor", new Color(18f / 255f, 22f / 255f, 30f / 255f, 215f / 255f));
+            m.SetFloat("_Smoothness", 0.75f);
+            m.SetFloat("_Surface", 1f);
+            m.SetFloat("_Blend", 0f);
+            m.SetFloat("_SrcBlend", (float)BlendMode.SrcAlpha);
+            m.SetFloat("_DstBlend", (float)BlendMode.OneMinusSrcAlpha);
+            m.SetFloat("_ZWrite", 0f);
+            m.SetOverrideTag("RenderType", "Transparent");
+            m.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            m.renderQueue = (int)RenderQueue.Transparent - 10;   // yazıdan (TMP, 3000) önce çizilsin
+            EditorUtility.SetDirty(m);
+            return m;
+        }
+
+        // 3D yazı ölçeği: 0.005 → 1 fontSize birimi = 0.5 mm; mm cinsinden verilen boyutlar 2× fontSize / 0.2× rect olur
+        private const float WorldTextScale = 0.005f;
+
+        /// <summary>
+        /// Dünya uzayında keskin TextMeshPro (SDF) yazı — Canvas yok. <paramref name="size"/> ve <paramref name="fontSize"/>
+        /// milimetre cinsindendir; küçük ölçek (0.005) + büyük fontSize/RectTransform ile çizilir (3D TMP'de fontSize 10 ≈ 1 birim).
+        /// SDF olduğu için uzaktan da yakından da (UÇAK &amp; BOYA yakın çekimi) pikselsiz/bulanıksız kalır.
+        /// </summary>
+        private static TextMeshPro WorldText(Transform parent, string name, string value, Vector3 localPos, Vector2 size, int fontSize, Color color)
+        {
+            float k = 0.001f / WorldTextScale;   // mm → yerel birim (fontSize) çarpanı = 0.2 → ×10 = 2
+            var go = new GameObject(name, typeof(RectTransform));
             go.transform.SetParent(parent, false);
             var rt = (RectTransform)go.transform;
-            rt.sizeDelta = size;
             rt.localPosition = localPos;
             rt.localRotation = Quaternion.identity;
-            rt.localScale = Vector3.one * 0.001f;
-            go.GetComponent<Canvas>().renderMode = RenderMode.WorldSpace;
-            go.GetComponent<CanvasScaler>().dynamicPixelsPerUnit = 4f;
+            rt.localScale = Vector3.one * WorldTextScale;
+            rt.sizeDelta = size * k;
 
-            var textGo = new GameObject("Text", typeof(RectTransform));
-            textGo.transform.SetParent(go.transform, false);
-            var tr = (RectTransform)textGo.transform;
-            tr.anchorMin = Vector2.zero;
-            tr.anchorMax = Vector2.one;
-            tr.offsetMin = Vector2.zero;
-            tr.offsetMax = Vector2.zero;
-            var text = textGo.AddComponent<Text>();
-            text.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+            var text = go.AddComponent<TextMeshPro>();
+            TMP_FontAsset font = UiFactory.DefaultFont;
+            if (font != null) text.font = font;
             text.text = value;
-            text.fontSize = fontSize;
-            text.fontStyle = FontStyle.Bold;
+            float pts = fontSize * k * 10f;      // 34 mm → 68
+            text.fontSize = pts;
+            text.enableAutoSizing = true;
+            text.fontSizeMin = pts * 0.4f;
+            text.fontSizeMax = pts;
+            text.extraPadding = true;            // SDF kenarlarında kırpılma olmasın
+            text.fontStyle = FontStyles.Bold;
             text.color = color;
-            text.alignment = TextAnchor.MiddleCenter;
-            text.resizeTextForBestFit = true;
-            text.resizeTextMinSize = 10;
-            text.resizeTextMaxSize = fontSize;
-            text.raycastTarget = false;
+            text.alignment = TextAlignmentOptions.Center;
+            text.textWrappingMode = TextWrappingModes.Normal;
+            var mr = go.GetComponent<MeshRenderer>();
+            if (mr != null)
+            {
+                mr.shadowCastingMode = ShadowCastingMode.Off;
+                mr.receiveShadows = false;
+            }
             return text;
         }
 
-        /// <summary>Sarı not etiketi: masadan yükselen çubuğa iğnelenmiş, kameraya dönük kâğıt + yazı. Hover'da büyüyen kök döner.</summary>
+        /// <summary>Yönlendirme kartı (koyu cam taktik kart): masadan yükselen çubukta, kameraya dönük kart + yazı. Hover'da büyüyen kök döner.</summary>
         private static Transform StickyNote(Transform station, string label, Vector3 worldPos, float roll, Material paper, Material pin, Material stick)
         {
             Transform note = new GameObject("StickyNote").transform;
             note.SetParent(station, false);
             note.position = worldPos;
             note.rotation = Quaternion.LookRotation(worldPos - CamOverviewPos) * Quaternion.Euler(0f, 0f, roll);
-            // Kâğıt artık lamba gölgesi düşürür; arkasında hafif kaydırılmış koyu "temas gölgesi" ve kıvrık alt kenar + köşe
-            Material curlUnder = MenuMat("Menu_StickyNoteUnder", new Color(0.86f, 0.72f, 0.2f), 0.1f);
-            Material noteShadow = MenuMat("Menu_StickyNoteShadow", new Color(0.05f, 0.035f, 0.02f), 0f);
-            Part(note, PrimitiveType.Cube, "ContactShadow", new Vector3(0.006f, -0.008f, 0.004f), Vector3.zero, new Vector3(0.2f, 0.2f, 0.001f), noteShadow, false);
-            Part(note, PrimitiveType.Cube, "Paper", new Vector3(0f, 0.012f, 0f), Vector3.zero, new Vector3(0.2f, 0.176f, 0.004f), paper, true);
-            Part(note, PrimitiveType.Cube, "PaperCurl", new Vector3(0f, -0.085f, -0.006f), new Vector3(-28f, 0f, 0f), new Vector3(0.2f, 0.03f, 0.003f), paper, true);
-            Part(note, PrimitiveType.Cube, "PaperCurlEdge", new Vector3(0f, -0.098f, -0.0125f), new Vector3(-55f, 0f, 0f), new Vector3(0.2f, 0.008f, 0.0025f), curlUnder, false);
-            Part(note, PrimitiveType.Cube, "CornerCurl", new Vector3(0.082f, -0.08f, -0.012f), new Vector3(-35f, 30f, 45f), new Vector3(0.035f, 0.035f, 0.002f), curlUnder, true);
-            Part(note, PrimitiveType.Sphere, "Pin", new Vector3(0f, 0.08f, -0.006f), Vector3.zero, Vector3.one * 0.016f, pin);
-            WorldText(note, "Label", label, new Vector3(0f, -0.006f, -0.004f), new Vector2(180f, 150f), 34, new Color(0.16f, 0.1f, 0.05f));
+            // Modern koyu cam taktik kart (eski sarı post-it yerine): yarı saydam füme/lacivert levha, ince amber çerçeve,
+            // üstte amber şerit + köşe işaretleri, krem SDF yazı. Arkada hafif koyu "temas gölgesi" derinlik verir.
+            Material glass = GlassCardMaterial();
+            Material gold = GetOrCreateEmissiveMaterial(MenuMaterialFolder, "Menu_CardGold", new Color(0.93f, 0.7f, 0.3f), 0.6f);
+            Material shadowMat = MenuMat("Menu_CardShadow", new Color(0.02f, 0.02f, 0.03f), 0f);
+            const float w = 0.2f, h = 0.2f, edge = 0.0035f;
+            Part(note, PrimitiveType.Cube, "ContactShadow", new Vector3(0.006f, -0.008f, 0.004f), Vector3.zero, new Vector3(w, h, 0.001f), shadowMat, false);
+            Part(note, PrimitiveType.Cube, "Card", Vector3.zero, Vector3.zero, new Vector3(w, h, 0.004f), glass, false);
+            Part(note, PrimitiveType.Cube, "Frame_Top", new Vector3(0f, h * 0.5f - edge * 0.5f, -0.0025f), Vector3.zero, new Vector3(w, edge, 0.001f), gold, false);
+            Part(note, PrimitiveType.Cube, "Frame_Bottom", new Vector3(0f, -h * 0.5f + edge * 0.5f, -0.0025f), Vector3.zero, new Vector3(w, edge, 0.001f), gold, false);
+            Part(note, PrimitiveType.Cube, "Frame_Left", new Vector3(-w * 0.5f + edge * 0.5f, 0f, -0.0025f), Vector3.zero, new Vector3(edge, h, 0.001f), gold, false);
+            Part(note, PrimitiveType.Cube, "Frame_Right", new Vector3(w * 0.5f - edge * 0.5f, 0f, -0.0025f), Vector3.zero, new Vector3(edge, h, 0.001f), gold, false);
+            Part(note, PrimitiveType.Cube, "HeaderBar", new Vector3(0f, h * 0.5f - 0.022f, -0.0025f), Vector3.zero, new Vector3(w * 0.72f, 0.006f, 0.001f), gold, false);
+            for (int c = 0; c < 4; c++)   // köşe işaretleri (taktik ekran hissi)
+            {
+                float sx = c % 2 == 0 ? -1f : 1f, sy = c < 2 ? 1f : -1f;
+                Part(note, PrimitiveType.Cube, "Corner_" + c, new Vector3(sx * (w * 0.5f - 0.014f), sy * (h * 0.5f - 0.014f), -0.0028f), Vector3.zero,
+                    new Vector3(0.012f, 0.012f, 0.0006f), gold, false);
+            }
+            Part(note, PrimitiveType.Cylinder, "Clip", new Vector3(0f, h * 0.5f + 0.004f, -0.002f), new Vector3(90f, 0f, 0f), new Vector3(0.02f, 0.003f, 0.02f), gold, false);
+            WorldText(note, "Label", label, new Vector3(0f, -0.01f, -0.0035f), new Vector2(170f, 130f), 32, new Color(0.97f, 0.94f, 0.86f));
             var noteCollider = note.gameObject.AddComponent<BoxCollider>();   // nota dokunmak da istasyonu açar (olay ebeveyne çıkar)
             noteCollider.size = new Vector3(0.2f, 0.2f, 0.02f);
 
@@ -841,6 +879,7 @@ namespace AirfixDogfighter.EditorTools
             // Wing_Library'ye ve uçuşa dokunulmaz (eski FixBattleDoors ve banyo adımları çağrılmaz).
             string doors = "\n  Perde çarpışma kutuları: " + DisableCurtainColliders(scene);
             doors += "\n  Çalışma odası kapı kulpu: " + FlipLibraryHandleToFreeEdge(scene);
+            doors += "\n  Kayıp şişe prefab'ları: " + ReplaceMissingBottlePrefabs(scene);
             string pause = EnsurePauseMenu(scene);
             string paint = EnsurePlayerPaint(scene);
 
@@ -1247,6 +1286,71 @@ namespace AirfixDogfighter.EditorTools
                 if (go.name == name) return go;
             }
             return null;
+        }
+
+        private const string VictorianPrefabFolder = "Assets/Victorian Interiors/Victorian Interiors/Prefabs";
+
+        /// <summary>
+        /// Kaynağı silinmiş (Missing Prefab) şişeler — Bottle_7 / Bottle_8 — Console'da hata üretir. Her biri aynı yerel konum /
+        /// dönüş / ölçekle, paketteki sağlam bir şişe prefab'ıyla (Bottle_1…6, sırayla) değiştirilir ve kayıp örnek silinir.
+        /// Adı "Bottle" içerdiği için BreakableProp açılışta onu yine kırılabilir yapar. Sağlam prefab yoksa yalnızca silinir.
+        /// </summary>
+        private static string ReplaceMissingBottlePrefabs(Scene scene)
+        {
+            var missing = new List<GameObject>();
+            foreach (GameObject rootGo in scene.GetRootGameObjects())
+            {
+                foreach (Transform t in rootGo.GetComponentsInChildren<Transform>(true))
+                {
+                    GameObject go = t.gameObject;
+                    if (!PrefabUtility.IsPrefabAssetMissing(go)) continue;
+                    if (!PrefabUtility.IsOutermostPrefabInstanceRoot(go) && PrefabUtility.GetPrefabInstanceStatus(go) != PrefabInstanceStatus.MissingAsset) continue;
+                    if (go.name.ToLowerInvariant().Contains("bottle")) missing.Add(go);
+                }
+            }
+            if (missing.Count == 0) return "yok";
+
+            var sources = new List<GameObject>();
+            if (AssetDatabase.IsValidFolder(VictorianPrefabFolder))
+            {
+                foreach (string guid in AssetDatabase.FindAssets("Bottle t:Prefab", new[] { VictorianPrefabFolder }))
+                {
+                    var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(AssetDatabase.GUIDToAssetPath(guid));
+                    if (prefab != null) sources.Add(prefab);
+                }
+            }
+            sources.Sort((a, b) => string.CompareOrdinal(a.name, b.name));
+
+            var notes = new List<string>();
+            for (int i = 0; i < missing.Count; i++)
+            {
+                GameObject old = missing[i];
+                string cleanName = old.name;
+                int cut = cleanName.IndexOf(" (Missing", System.StringComparison.Ordinal);
+                if (cut > 0) cleanName = cleanName.Substring(0, cut);
+
+                if (sources.Count > 0)
+                {
+                    GameObject src = sources[i % sources.Count];
+                    var fresh = (GameObject)PrefabUtility.InstantiatePrefab(src, scene);
+                    Undo.RegisterCreatedObjectUndo(fresh, "Replace Missing Bottle");
+                    Transform ft = fresh.transform, ot = old.transform;
+                    ft.SetParent(ot.parent, false);
+                    ft.localPosition = ot.localPosition;
+                    ft.localRotation = ot.localRotation;
+                    ft.localScale = ot.localScale;
+                    ft.SetSiblingIndex(ot.GetSiblingIndex());
+                    fresh.name = cleanName;
+                    fresh.isStatic = old.isStatic;
+                    notes.Add(cleanName + " → " + src.name);
+                }
+                else
+                {
+                    notes.Add(cleanName + " silindi (sağlam şişe prefab'ı bulunamadı)");
+                }
+                Undo.DestroyObjectImmediate(old);
+            }
+            return string.Join(", ", notes);
         }
 
         private static string EnsurePauseMenu(Scene scene)
