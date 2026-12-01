@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using AirfixDogfighter.AI;
 using AirfixDogfighter.Core;
 using AirfixDogfighter.Flight;
+using AirfixDogfighter.UI;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.SceneManagement;
@@ -10,16 +11,21 @@ using UnityEngine.SceneManagement;
 namespace AirfixDogfighter.Combat
 {
     /// <summary>
-    /// Vurulunca kırılan ev eşyası (vazo, şişe, fincan, sürahi, kavanoz, lamba, tabak, çömlek). Sahne yüklenince
-    /// BreakableRewardSystem adlarına göre otomatik ekler; sahneye elle eklenmesi gerekmez.
-    /// Kırılınca: Renderer/Collider kapanır, havuzlanmış seramik parçaları + kıvılcım saçılır, Broken olayı (ses) tetiklenir ve
-    /// kırılan yerden zıplayarak dönen bir ödül fırlar: %50 Altın Yıldız (+250), %25 Yeşil Tamir, %25 Sarı Roket / Kırmızı Süper Tüfek.
+    /// Vurulunca kırılan ev eşyası (vazo, şişe, fincan, kupa, kase, sürahi, kavanoz, lamba, tabak, çömlek). Sahne yüklenince
+    /// BreakableRewardSystem adlarına göre otomatik ekler; editör kurucusunun yerleştirdiği seramikler (Ancient Pots / Mugs,
+    /// Bowls and Plates) bileşeni hazır getirir ve Awake'te kendini kurar.
+    /// Kırılınca: Renderer/Collider kapanır, havuzlanmış seramik parçaları + kıvılcım saçılır, Broken olayı (porselen kırılma
+    /// sesi) tetiklenir ve kırılan yerden zıplayarak dönen bir ödül fırlar (bkz. BreakableRewardSystem.SpawnReward).
     /// Update'i yoktur; yalnızca TakeDamage ile çalışır.
     /// </summary>
     [DisallowMultipleComponent]
     public sealed class BreakableProp : MonoBehaviour, IDamageable
     {
         [SerializeField] private float _health = 10f;
+        [Tooltip("Kırık parça rengi (alfa 0 = materyalin ana renginden okunur). Dokulu seramiklerde editör kurucusu atar.")]
+        [SerializeField] private Color _shardColor = Color.clear;
+        [Tooltip("Editör kurucusu yerleştirdi: Awake'te kendi Renderer/Collider'larıyla kurulur (çalışma anı dönüştürmesi atlar).")]
+        [SerializeField] private bool _preplaced;
 
         /// <summary>Bir eşya kırıldığında (kırılma sesi).</summary>
         public static event Action<Vector3> Broken;
@@ -34,32 +40,118 @@ namespace AirfixDogfighter.Combat
 
         public bool IsAlive => !_broken;
 
+        /// <summary>Kırılabilir eşya collider'larının katmanları (WeaponSystem isabet maskesine eklenir: LayerMask engeli olmaz).</summary>
+        public static int HitLayers { get; private set; }
+
+        private const float MinHitBoxSize = 0.8f;   // ince tabaklar: hızlı mermi/uçak ıskalamasın
+        private const string HitBoxName = "BreakableHitBox";
+        private static int s_playerLayer = -1;
+
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ResetStatics()
         {
             Broken = null;
             StarCollected = null;
+            HitLayers = 0;
+            s_playerLayer = -1;
         }
 
         internal static void RaiseStarCollected(Vector3 position) => StarCollected?.Invoke(position);
 
-        /// <summary>Otomatik dönüştürmede bir kez çağrılır (collider yoksa sınırlara BoxCollider eklenir).</summary>
+        private void Awake()
+        {
+            if (!_preplaced) return;   // otomatik dönüştürmede Initialize'ı sistem çağırır
+            Renderer[] renderers = GetComponentsInChildren<Renderer>(false);
+            bool any = false;
+            Bounds bounds = default;
+            for (int i = 0; i < renderers.Length; i++)
+            {
+                if (!renderers[i].enabled) continue;
+                if (!any) { bounds = renderers[i].bounds; any = true; }
+                else bounds.Encapsulate(renderers[i].bounds);
+            }
+            if (!any) bounds = new Bounds(transform.position, Vector3.one);
+            Initialize(renderers, bounds);
+        }
+
+        /// <summary>
+        /// Kurulumda bir kez çağrılır (yükleme anı; sıcak yol değil). Eşyanın kendisinde/alt objelerinde görselle örtüşen, açık,
+        /// katı (trigger olmayan) ve uçakla çarpışabilen bir collider yoksa görsel sınırlara tam oturan katı bir BoxCollider
+        /// (dünya eksenli alt obje, Default katman, en ince kenar ≥ 0.8 birim) eklenir. Böylece mermi/roket ışınları ve uçak
+        /// gövdesi eşyadan geçmez; collider'ı yanlış yerde kalmış eski sahneler de çalışma anında düzelir.
+        /// </summary>
         internal void Initialize(Renderer[] renderers, Bounds bounds)
         {
             _renderers = renderers;
             _bounds = bounds;
-            _color = ReadColor(renderers);
+            _color = _shardColor.a > 0f ? _shardColor : ReadColor(renderers);
 
-            _colliders = GetComponentsInChildren<Collider>(false);
-            if (_colliders.Length == 0)
+            Bounds probe = bounds;
+            probe.Expand(0.5f);
+            int playerLayer = PlayerLayer();
+            Collider[] found = GetComponentsInChildren<Collider>(false);
+            int usable = 0;
+            for (int i = 0; i < found.Length; i++)
             {
-                var box = gameObject.AddComponent<BoxCollider>();
-                box.center = transform.InverseTransformPoint(bounds.center);
-                Vector3 scale = transform.lossyScale;
-                box.size = new Vector3(SafeDiv(bounds.size.x, scale.x), SafeDiv(bounds.size.y, scale.y), SafeDiv(bounds.size.z, scale.z));
-                _colliders = new Collider[] { box };
+                Collider c = found[i];
+                bool ok = c.enabled && !c.isTrigger && c.bounds.Intersects(probe) && c.gameObject.name != HitBoxName &&
+                          c.gameObject.layer != AirfixPickup.IgnoreRaycastLayer &&   // silah ışınları bu katmanı görmez
+                          !(c is MeshCollider mc && mc.sharedMesh == null) &&
+                          (playerLayer < 0 || !Physics.GetIgnoreLayerCollision(c.gameObject.layer, playerLayer));
+                if (ok) found[usable++] = c;
+                else if (c.gameObject.name == HitBoxName) c.enabled = false;   // önceki kurulumdan kalan, yeniden kurulur
             }
-            for (int i = 0; i < _colliders.Length; i++) DamageableRegistry.Register(_colliders[i], this);
+
+            if (usable == 0)
+            {
+                _colliders = new Collider[] { CreateHitBox(bounds) };
+            }
+            else
+            {
+                _colliders = new Collider[usable];
+                Array.Copy(found, _colliders, usable);
+            }
+
+            for (int i = 0; i < _colliders.Length; i++)
+            {
+                DamageableRegistry.Register(_colliders[i], this);
+                HitLayers |= 1 << _colliders[i].gameObject.layer;
+            }
+        }
+
+        private BoxCollider CreateHitBox(Bounds bounds)
+        {
+            var go = new GameObject(HitBoxName);
+            go.layer = 0;   // Default: tüm silah maskeleri ve uçak çarpışması bu katmanı görür
+            Transform t = go.transform;
+            t.SetParent(transform, false);
+            t.SetPositionAndRotation(bounds.center, Quaternion.identity);
+            var box = go.AddComponent<BoxCollider>();
+            box.isTrigger = false;
+            Vector3 scale = t.lossyScale;
+            Vector3 size = new Vector3(Mathf.Max(MinHitBoxSize, bounds.size.x), Mathf.Max(MinHitBoxSize, bounds.size.y), Mathf.Max(MinHitBoxSize, bounds.size.z));
+            box.size = new Vector3(SafeDiv(size.x, scale.x), SafeDiv(size.y, scale.y), SafeDiv(size.z, scale.z));
+            box.center = Vector3.zero;
+            return box;
+        }
+
+        /// <summary>Oyuncu uçağının katmanı (sahne başına bir kez aranır; katman çarpışma matrisi kontrolü için).</summary>
+        private static int PlayerLayer()
+        {
+            if (s_playerLayer < 0)
+            {
+                AircraftController player = FindAnyObjectByType<AircraftController>();
+                if (player != null) s_playerLayer = player.gameObject.layer;
+            }
+            return s_playerLayer;
+        }
+
+        /// <summary>Uçak gövdesi çarptı: eşya anında kırılır (uçak sekmez, hasar almaz) ve ödül fırlar.</summary>
+        public void Shatter(Vector3 point, Vector3 normal)
+        {
+            if (_broken) return;
+            _health = 0f;
+            Break(point, normal);
         }
 
         private void OnDestroy()
@@ -91,12 +183,10 @@ namespace AirfixDogfighter.Combat
             }
 
             CombatFx.PlaySparks(point, normal, 14);
-            BreakableRewardSystem system = BreakableRewardSystem.Instance;
-            if (system != null)
-            {
-                system.SpawnShards(_bounds, _color);
-                system.SpawnReward(new Vector3(_bounds.center.x, _bounds.max.y, _bounds.center.z));
-            }
+            // Sistem her kırılmada garanti: sahne yüklenirken kurulmamışsa burada kurulur (ödül mutlaka fırlar)
+            BreakableRewardSystem system = BreakableRewardSystem.EnsureInstance(gameObject.scene);
+            system.SpawnShards(_bounds, _color);
+            system.SpawnReward(new Vector3(_bounds.center.x, _bounds.max.y, _bounds.center.z));
             Broken?.Invoke(_bounds.center);
         }
 
@@ -117,40 +207,59 @@ namespace AirfixDogfighter.Combat
 
     /// <summary>
     /// Kırılabilir eşya sistemi (sahne başına bir tane, kendiliğinden kurulur):
-    ///  • Sahne yüklenince adında Vase/Bottle/Cup/Pitcher/Jar/Lamp/Plate/Pot geçen küçük eşyaları BreakableProp'a çevirir
-    ///    (Işık içeren lambalar sinematik aydınlatma bozulmasın diye atlanır).
-    ///  • Havuzlanmış seramik parçaları ve zıplayan ödül taşıyıcılarını tek Update'te simüle eder (GC yok).
-    ///  • Altın yıldızı kendisi yönetir; tamir/roket/süper tüfek ödülleri iniş noktasında AirfixPickup olarak doğar
-    ///    (tek seferlik: yeniden doğma süresi çok uzun).
+    ///  • Sahne yüklenince adında Vase/Bottle/Cup/Mug/Bowl/Pitcher/Jar/Lamp/Plate/Pot geçen küçük eşyaları BreakableProp'a
+    ///    çevirir (Işık içeren lambalar sinematik aydınlatma bozulmasın diye atlanır; editörde yerleştirilenler zaten hazırdır).
+    ///  • Ganimet YALNIZCA buradan çıkar (sahnede sabit/periyodik kutu yok). Her kırılmada gerçek rastgele tohumlu seçim:
+    ///    %52 Teknoloji Yıldızı (Müttefik uçakta altın yıldız, Japon Zero'da kırmızı-altın amblem; 1–3 adet etrafa saçılır;
+    ///    her biri TechLevelManager'a +1 ve +250 skor), %16 Tamir Kutusu, %16 Yakıt Bidonu (+%35), %16 Cephane / Roket (1 adet).
+    ///  • Ödüller Rigidbody + sekmeli PhysicsMaterial (0.65) ile yukarı/yana fırlar, birkaç kez sekip zemine/masaya düşer,
+    ///    durunca kinematik olup kendi ekseninde döner. Yıldız taşıyıcıları ve kutular havuzlanır (Instantiate/Destroy döngüsü yok).
     /// </summary>
     [DisallowMultipleComponent]
     public sealed class BreakableRewardSystem : MonoBehaviour
     {
-        private static readonly string[] Keywords = { "vase", "bottle", "cup", "pitcher", "jar", "lamp", "plate", "pot" };
+        private static readonly string[] Keywords = { "vase", "bottle", "cup", "mug", "bowl", "pitcher", "jar", "lamp", "plate", "pot" };
         private static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
         private static readonly int EmissionColorId = Shader.PropertyToID("_EmissionColor");
 
-        private const int ShardCount = 48;
+        private const int ZeroModelIndex = 1;        // GameSettings.PlaneModelNames: Spitfire, Zero, P-38 Lightning
+        private const float StarWeight = 0.52f;
+        private const float RepairWeight = 0.16f;
+        private const float FuelWeight = 0.16f;      // kalan %16: cephane / roket paketi
+
+        private const int ShardCount = 64;
         private const int ShardsPerBreak = 10;
-        private const int CarrierCount = 8;
+        private const int CarrierCount = 32;         // aynı anda yerde/havada en çok 32 yıldız (dolarsa en eskisi geri alınır)
+        private const int MinStars = 1;
+        private const int MaxStarsExclusive = 4;     // Random.Range(1, 4): 1–3 yıldız
         private const float MaxPropExtent = 25f;     // 2.5 m'den büyük "Lamp/Pot" vb. (avize, saksı ağacı) kırılmaz
         private const float MinPropExtent = 0.2f;
         private const float Gravity = 40f;
         private const float StarScore = 250;
         private const float StarRadius = 7f;
-        private const float StarLifetime = 25f;
-        private const string StarMessage = "ALTIN YILDIZ! +250 Bonus Skor";
+        private const float StarPickupHeight = 16f;  // yerdeki yıldız: üstünden bu yükseklikte geçen uçak da toplar
+        private const float StarColliderRadius = 2f;
+        private const float StarSpin = 70f;
+        private const float StarAirSpin = 480f;
+        private const float RewardBounciness = 0.65f;
+        private const float SettleSpeed = 0.6f;
+        private const float SettleTime = 0.35f;
+        private const float MaxFlightTime = 6f;
+        private const string StarMessage = "TEKNOLOJİ YILDIZI! +1";
+        private const string EmblemMessage = "TEKNOLOJİ AMBLEMİ! +1";
 
         // AirfixPickup'ın özel alanları ana kurulum öncesi (pasif GameObject'te) JsonUtility ile doldurulur
+        // (dizin = AirfixPickupKind: Repair, Rockets, SuperGun, Fuel). _fromBreakable: yalnızca bu kutular yaşar.
         private static readonly string[] PickupJson =
         {
-            "{\"_kind\":0,\"_respawnTime\":1000000.0,\"_size\":2.4}",
-            "{\"_kind\":1,\"_respawnTime\":1000000.0,\"_size\":2.4}",
-            "{\"_kind\":2,\"_respawnTime\":1000000.0,\"_size\":2.4}",
+            "{\"_kind\":0,\"_fromBreakable\":true,\"_size\":2.4}",
+            "{\"_kind\":1,\"_fromBreakable\":true,\"_size\":2.4}",
+            "{\"_kind\":2,\"_fromBreakable\":true,\"_size\":2.4}",
+            "{\"_kind\":3,\"_fromBreakable\":true,\"_size\":2.4,\"_fuelAmount\":0.35}",
         };
 
-        private enum RewardKind { Star, Repair, Rockets, SuperGun }
-        private enum CarrierState { Idle, Hopping, Waiting }
+        private enum RewardKind { Star, Repair, Fuel, Rockets }
+        private enum CarrierState { Idle, Flying, Resting }
 
         private struct Shard
         {
@@ -161,20 +270,46 @@ namespace AirfixDogfighter.Combat
             public float Life;
         }
 
+        /// <summary>Fizikli yıldız/amblem: Rigidbody + SphereCollider (sekmeli) + dönen görsel.</summary>
         private struct Carrier
         {
             public Transform Transform;
-            public GameObject Star;
-            public GameObject Box;
-            public Renderer BoxRenderer;
+            public Transform Visual;
+            public Rigidbody Body;
+            public Collider Collider;
             public CarrierState State;
-            public RewardKind Kind;
-            public Vector3 Velocity;
-            public float StartY;
-            public float Timer;
+            public Vector3 LaunchPoint;
+            public float Timer;        // fırlatıldığından beri (en eskiyi geri almak için)
+            public float SlowTime;
         }
 
         public static BreakableRewardSystem Instance { get; private set; }
+
+        /// <summary>
+        /// Radar için: sahnedeki toplanmamış ödüllerin konumlarını verilen dizilere yazar (allocation yok).
+        /// isStar[i] = true → yıldız/amblem, false → güç kutusu (onarım, yakıt, cephane). Yazılan adet döner.
+        /// </summary>
+        public int CopyRewardPositions(Vector3[] positions, bool[] isStar)
+        {
+            int count = 0, max = Mathf.Min(positions.Length, isStar.Length);
+            if (_carriers != null)
+            {
+                for (int i = 0; i < _carriers.Length && count < max; i++)
+                {
+                    if (_carriers[i].State == CarrierState.Idle) continue;
+                    positions[count] = _carriers[i].Transform.position;
+                    isStar[count++] = true;
+                }
+            }
+            for (int i = 0; i < _pickupPool.Count && count < max; i++)
+            {
+                AirfixPickup p = _pickupPool[i];
+                if (p == null || !p.gameObject.activeSelf) continue;
+                positions[count] = p.transform.position;
+                isStar[count++] = false;
+            }
+            return count;
+        }
 
         private Shard[] _shards;
         private int _nextShard;
@@ -182,6 +317,9 @@ namespace AirfixDogfighter.Combat
         private MaterialPropertyBlock _block;
         private AircraftController _player;
         private Transform _playerTransform;
+        private bool _axisEmblem;     // seçili uçak Japon Zero: yıldız yerine kırmızı-altın amblem
+        private System.Random _rng;   // gerçek rastgele tohum: her oyunda/kırılmada farklı ödül
+        private readonly List<AirfixPickup> _pickupPool = new List<AirfixPickup>(16);
 
         // ---------------------------------------------------------------- Otomatik kurulum
 
@@ -205,13 +343,28 @@ namespace AirfixDogfighter.Combat
             var player = FindAnyObjectByType<AircraftController>();
             if (player == null) return;   // oyun sahnesi değil
 
+            BreakableRewardSystem system = Create(scene, player);
+            int converted = system.ConvertProps(scene);
+            Debug.Log("[Airfix] Kırılabilir eşya: " + converted + " dönüştürüldü, " + FindObjectsByType<BreakableProp>(FindObjectsSortMode.None).Length + " toplam");
+        }
+
+        /// <summary>Kırılma anında sistem yoksa (ör. sahne olayı kaçırıldıysa) kurar; nadir, yalnızca ilk kırılmada.</summary>
+        internal static BreakableRewardSystem EnsureInstance(Scene scene)
+        {
+            if (Instance != null) return Instance;
+            return Create(scene, FindAnyObjectByType<AircraftController>());
+        }
+
+        private static BreakableRewardSystem Create(Scene scene, AircraftController player)
+        {
             var go = new GameObject("BreakableRewardSystem");
-            SceneManager.MoveGameObjectToScene(go, scene);
+            if (scene.IsValid() && scene.isLoaded) SceneManager.MoveGameObjectToScene(go, scene);
             var system = go.AddComponent<BreakableRewardSystem>();
             system._player = player;
-            system._playerTransform = player.transform;
-            int converted = system.ConvertProps(scene);
-            Debug.Log("[Airfix] Kırılabilir eşya: " + converted);
+            system._playerTransform = player != null ? player.transform : null;
+            // Yıldızlar uçak gövdesine çarpmasın (uçağı sektirmesin); kurulumda bir kez
+            for (int i = 0; i < system._carriers.Length; i++) AirfixPickup.IgnorePlayer(system._carriers[i].Collider, player);
+            return system;
         }
 
         private int ConvertProps(Scene scene)
@@ -225,6 +378,7 @@ namespace AirfixDogfighter.Combat
                     Transform target = FindPropRoot(r.transform);
                     if (target == null || done.Contains(target) || IsUnderConverted(target, done)) continue;
                     done.Add(target);
+                    if (target.GetComponentInParent<BreakableProp>(true) != null) continue;   // editörde yerleştirilmiş, kendini kurar
 
                     if (target.GetComponentInChildren<Light>(true) != null || target.GetComponentInParent<Light>(true) != null) continue;
                     if (target.GetComponentInParent<Rigidbody>(true) != null) continue;   // uçak, düşman, fizik objesi değil
@@ -314,9 +468,22 @@ namespace AirfixDogfighter.Combat
             starMaterial.SetColor(BaseColorId, new Color(1f, 0.8f, 0.2f));
             starMaterial.SetColor(EmissionColorId, new Color(1f, 0.72f, 0.15f) * 2.2f);
 
-            var boxMaterial = new Material(lit) { name = "Reward_Box" };
-            boxMaterial.EnableKeyword("_EMISSION");
-            boxMaterial.globalIlluminationFlags = MaterialGlobalIlluminationFlags.None;
+            // Gerçek rastgele tohum (saat + GUID): her oyun ve her kırılma farklı ödül dizisi üretir
+            _rng = new System.Random(Environment.TickCount ^ Guid.NewGuid().GetHashCode());
+
+            // Japon Zero seçiliyse teknoloji ödülü kırmızı disk + altın çerçeveli amblem (Müttefik uçaklarda altın yıldız)
+            _axisEmblem = GameSettings.PlaneModel == ZeroModelIndex;
+            Material emblemRed = null;
+            Mesh cylinder = null;
+            if (_axisEmblem)
+            {
+                cylinder = Resources.GetBuiltinResource<Mesh>("Cylinder.fbx");
+                emblemRed = new Material(lit) { name = "Reward_EmblemRed" };
+                emblemRed.EnableKeyword("_EMISSION");
+                emblemRed.globalIlluminationFlags = MaterialGlobalIlluminationFlags.None;
+                emblemRed.SetColor(BaseColorId, new Color(0.85f, 0.06f, 0.05f));
+                emblemRed.SetColor(EmissionColorId, new Color(1f, 0.08f, 0.04f) * 1.8f);
+            }
 
             var shardRoot = new GameObject("Shards").transform;
             shardRoot.SetParent(transform, false);
@@ -335,25 +502,59 @@ namespace AirfixDogfighter.Combat
                 var carrier = new GameObject("RewardCarrier").transform;
                 carrier.SetParent(transform, false);
 
-                // 5 kollu yıldız: merkezden çıkan 5 ince kutu (XY düzleminde)
-                var star = new GameObject("Star").transform;
+                var star = new GameObject(_axisEmblem ? "Emblem" : "Star").transform;
                 star.SetParent(carrier, false);
-                for (int a = 0; a < 5; a++)
+                if (_axisEmblem)
                 {
-                    Transform arm = CreatePart("Arm", cube, starMaterial, star, Vector3.zero, new Vector3(0.9f, 3.2f, 0.5f));
-                    arm.localRotation = Quaternion.Euler(0f, 0f, a * 72f);
-                    arm.localPosition = arm.localRotation * new Vector3(0f, 1.1f, 0f);
+                    // Amblem: altın çerçeve diski + önünde/arkasında taşan kırmızı disk + 4 altın kısa kol (XY düzleminde)
+                    Quaternion face = Quaternion.Euler(90f, 0f, 0f);
+                    CreatePart("Rim", cylinder, starMaterial, star, Vector3.zero, new Vector3(4.4f, 0.25f, 4.4f)).localRotation = face;
+                    CreatePart("Disc", cylinder, emblemRed, star, Vector3.zero, new Vector3(3.3f, 0.4f, 3.3f)).localRotation = face;
+                    for (int a = 0; a < 4; a++)
+                    {
+                        Transform arm = CreatePart("Ray", cube, starMaterial, star, Vector3.zero, new Vector3(0.55f, 1.3f, 0.45f));
+                        arm.localRotation = Quaternion.Euler(0f, 0f, a * 90f + 45f);
+                        arm.localPosition = arm.localRotation * new Vector3(0f, 2.6f, 0f);
+                    }
                 }
-                CreatePart("Core", cube, starMaterial, star, Vector3.zero, new Vector3(1.6f, 1.6f, 0.7f)).localRotation = Quaternion.Euler(0f, 0f, 45f);
+                else
+                {
+                    // 5 kollu yıldız: merkezden çıkan 5 ince kutu (XY düzleminde)
+                    for (int a = 0; a < 5; a++)
+                    {
+                        Transform arm = CreatePart("Arm", cube, starMaterial, star, Vector3.zero, new Vector3(0.9f, 3.2f, 0.5f));
+                        arm.localRotation = Quaternion.Euler(0f, 0f, a * 72f);
+                        arm.localPosition = arm.localRotation * new Vector3(0f, 1.1f, 0f);
+                    }
+                    CreatePart("Core", cube, starMaterial, star, Vector3.zero, new Vector3(1.6f, 1.6f, 0.7f)).localRotation = Quaternion.Euler(0f, 0f, 45f);
+                }
 
-                Transform box = CreatePart("Box", cube, boxMaterial, carrier, Vector3.zero, new Vector3(2.4f, 1.7f, 1.9f));
+                // Fizik: sekmeli küre (yıldızın dış yarıçapı), dönüşü kilitli; Ignore Raycast katmanı (mermi/kamera görmez)
+                SetLayerRecursive(carrier, AirfixPickup.IgnoreRaycastLayer);
+                var sphere = carrier.gameObject.AddComponent<SphereCollider>();
+                sphere.radius = StarColliderRadius;
+                sphere.sharedMaterial = AirfixPickup.BouncyMaterial(RewardBounciness);
+                var body = carrier.gameObject.AddComponent<Rigidbody>();
+                body.useGravity = true;
+                body.mass = 0.3f;
+                body.linearDamping = 0.05f;
+                body.freezeRotation = true;
+                body.interpolation = RigidbodyInterpolation.Interpolate;
+                body.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
+                body.isKinematic = true;
                 carrier.gameObject.SetActive(false);
 
                 _carriers[i].Transform = carrier;
-                _carriers[i].Star = star.gameObject;
-                _carriers[i].Box = box.gameObject;
-                _carriers[i].BoxRenderer = box.GetComponent<Renderer>();
+                _carriers[i].Visual = star;
+                _carriers[i].Body = body;
+                _carriers[i].Collider = sphere;
             }
+        }
+
+        private static void SetLayerRecursive(Transform t, int layer)
+        {
+            t.gameObject.layer = layer;
+            for (int i = 0; i < t.childCount; i++) SetLayerRecursive(t.GetChild(i), layer);
         }
 
         private void OnDestroy()
@@ -388,43 +589,87 @@ namespace AirfixDogfighter.Combat
             }
         }
 
-        /// <summary>%50 yıldız, %25 tamir, %25 roket ya da süper tüfek (yarı yarıya).</summary>
+        /// <summary>
+        /// Her kırılmada gerçek rastgele tohumlu ağırlıklı seçim: %52 Teknoloji Yıldızı/Amblemi → 1–3 adet (Random.Range(1, 4)
+        /// eşdeğeri) etrafa saçılır; %16 Tamir, %16 Yakıt Bidonu, %16 Cephane/Roket → yalnızca 1 adet. Hepsi fizikle fırlar.
+        /// </summary>
         internal void SpawnReward(Vector3 origin)
         {
-            float roll = UnityEngine.Random.value;
-            RewardKind kind = roll < 0.5f ? RewardKind.Star
-                : roll < 0.75f ? RewardKind.Repair
-                : UnityEngine.Random.value < 0.5f ? RewardKind.Rockets : RewardKind.SuperGun;
+            double roll = _rng.NextDouble();
+            RewardKind kind = roll < StarWeight ? RewardKind.Star
+                : roll < StarWeight + RepairWeight ? RewardKind.Repair
+                : roll < StarWeight + RepairWeight + FuelWeight ? RewardKind.Fuel
+                : RewardKind.Rockets;
 
-            int index = -1;
+            Vector3 spawn = origin + Vector3.up * 1.2f;
+            if (kind != RewardKind.Star)
+            {
+                AirfixPickup pickup = GetPickup(ToPickupKind(kind), spawn);
+                pickup.Launch(spawn, RandomLaunchVelocity((float)_rng.NextDouble() * 360f));
+                return;
+            }
+
+            int count = _rng.Next(MinStars, MaxStarsExclusive);
+            float baseYaw = (float)_rng.NextDouble() * 360f;
+            for (int n = 0; n < count; n++)
+            {
+                // Yıldızlar birbirinden ayrı yönlere saçılsın: eşit açı aralığı + rastgele sapma
+                LaunchStar(spawn, RandomLaunchVelocity(baseYaw + n * (360f / count)));
+            }
+        }
+
+        /// <summary>Yukarı 16–24 ve yana 5–11 birim/sn (VelocityChange; kütleden bağımsız). yaw: yana fırlama yönü.</summary>
+        private Vector3 RandomLaunchVelocity(float yaw)
+        {
+            float a = (yaw + ((float)_rng.NextDouble() - 0.5f) * 70f) * Mathf.Deg2Rad;
+            float side = Mathf.Lerp(5f, 11f, (float)_rng.NextDouble());
+            float up = Mathf.Lerp(16f, 24f, (float)_rng.NextDouble());
+            return new Vector3(Mathf.Sin(a) * side, up, Mathf.Cos(a) * side);
+        }
+
+        private void LaunchStar(Vector3 position, Vector3 velocity)
+        {
+            // Boş taşıyıcı yoksa en uzun süredir yerde bekleyen yıldız geri alınır: her kırılma MUTLAKA ödül fırlatır
+            int index = -1, oldest = -1;
             for (int i = 0; i < _carriers.Length; i++)
             {
                 if (_carriers[i].State == CarrierState.Idle) { index = i; break; }
+                if (oldest < 0 || _carriers[i].Timer > _carriers[oldest].Timer) oldest = i;
             }
-            if (index < 0) return;   // aynı anda 8'den fazla ödül havada değil
+            if (index < 0)
+            {
+                index = oldest;
+                Release(ref _carriers[index]);
+            }
 
             ref Carrier c = ref _carriers[index];
-            c.Kind = kind;
-            c.State = CarrierState.Hopping;
-            c.StartY = origin.y;
+            c.State = CarrierState.Flying;
+            c.LaunchPoint = position;
             c.Timer = 0f;
-            Vector2 lateral = UnityEngine.Random.insideUnitCircle * 5f;
-            c.Velocity = new Vector3(lateral.x, 26f, lateral.y);
-            c.Transform.position = origin;
-            c.Star.SetActive(kind == RewardKind.Star);
-            c.Box.SetActive(kind != RewardKind.Star);
-            if (kind != RewardKind.Star)
-            {
-                Color color = AirfixPickup.KindColor(ToPickupKind(kind));
-                _block.Clear();
-                _block.SetColor(BaseColorId, color);
-                _block.SetColor(EmissionColorId, color * 1.6f);
-                c.BoxRenderer.SetPropertyBlock(_block);
-            }
+            c.SlowTime = 0f;
+            c.Transform.position = position;
             c.Transform.gameObject.SetActive(true);
+            c.Collider.enabled = true;
+            c.Body.isKinematic = false;
+            c.Body.position = position;
+            c.Body.linearVelocity = Vector3.zero;
+            c.Body.AddForce(velocity, ForceMode.VelocityChange);
+            c.Body.WakeUp();
         }
 
         // ---------------------------------------------------------------- Simülasyon
+
+        private void FixedUpdate()
+        {
+            // useGravity'ye ek: 10× ölçekli dünyada düşüş temposu (kırık parçalarla aynı)
+            float extra = AirfixPickup.TargetGravity + Physics.gravity.y;
+            if (extra <= 0f) return;
+            Vector3 force = Vector3.down * extra;
+            for (int i = 0; i < _carriers.Length; i++)
+            {
+                if (_carriers[i].State == CarrierState.Flying) _carriers[i].Body.AddForce(force, ForceMode.Acceleration);
+            }
+        }
 
         private void Update()
         {
@@ -446,65 +691,90 @@ namespace AirfixDogfighter.Combat
                 s.Transform.Rotate(s.Spin * dt, Space.Self);
             }
 
+            bool playerReady = _player != null && !_player.IsDestroyed;
+            Vector3 playerPos = playerReady ? _playerTransform.position : Vector3.zero;
             for (int i = 0; i < _carriers.Length; i++)
             {
                 ref Carrier c = ref _carriers[i];
                 if (c.State == CarrierState.Idle) continue;
                 c.Timer += dt;
 
-                if (c.State == CarrierState.Hopping)
+                if (c.State == CarrierState.Flying)
                 {
-                    // Yukarı zıplar, dönerek iner; kırılan yerin ~7 birim üstünde (uçağın alabileceği yükseklik) durur
-                    c.Velocity.y -= Gravity * dt;
-                    c.Transform.position += c.Velocity * dt;
-                    c.Transform.Rotate(0f, 540f * dt, 0f, Space.World);
-                    if (c.Velocity.y < 0f && c.Transform.position.y <= c.StartY + 7f) Land(ref c);
-                    continue;
+                    // Havada hızlı döner; zemine/masaya sekerek iner, yavaşlayınca durur
+                    c.Visual.Rotate(0f, StarAirSpin * dt, 0f, Space.World);
+                    bool slow = c.Body.linearVelocity.sqrMagnitude < SettleSpeed * SettleSpeed;
+                    c.SlowTime = slow ? c.SlowTime + dt : 0f;
+                    if (c.Transform.position.y < c.LaunchPoint.y - 200f)
+                    {
+                        c.Body.linearVelocity = Vector3.zero;
+                        c.Body.position = c.LaunchPoint;
+                        c.Transform.position = c.LaunchPoint;
+                        Rest(ref c);
+                    }
+                    else if ((c.SlowTime >= SettleTime && c.Timer > 0.5f) || c.Timer >= MaxFlightTime)
+                    {
+                        Rest(ref c);
+                    }
+                }
+                else
+                {
+                    c.Visual.Rotate(0f, StarSpin * dt, 0f, Space.World);   // yerde kendi ekseninde yavaşça döner
                 }
 
-                // Bekleyen yıldız: döner, süzülür, oyuncu yakınsa toplanır
-                c.Transform.Rotate(0f, 180f * dt, 0f, Space.World);
-                c.Transform.position += new Vector3(0f, Mathf.Sin(c.Timer * 2.5f) * 0.8f * dt, 0f);
-                bool collect = _player != null && !_player.IsDestroyed &&
-                               (_playerTransform.position - c.Transform.position).sqrMagnitude <= StarRadius * StarRadius;
-                if (collect)
-                {
-                    DogfightScore.AddScore((int)StarScore);
-                    MissionManager.Notify(StarMessage);
-                    BreakableProp.RaiseStarCollected(c.Transform.position);
-                }
-                if (collect || c.Timer >= StarLifetime) Release(ref c);
+                if (!playerReady) continue;
+                Vector3 d = playerPos - c.Transform.position;
+                if (d.x * d.x + d.z * d.z > StarRadius * StarRadius || d.y < -StarRadius || d.y > StarPickupHeight) continue;
+
+                DogfightScore.AddScore((int)StarScore);
+                MissionManager.Notify(_axisEmblem ? EmblemMessage : StarMessage);
+                BreakableProp.RaiseStarCollected(c.Transform.position);
+                TechLevelManager.AddStar();   // seviye atlarsa LevelUp → HUD bandı + özel ses
+                Release(ref c);
             }
         }
 
-        private void Land(ref Carrier c)
+        /// <summary>Durdu: kinematik + collider kapalı (fizik maliyeti biter), görsel dönmeye devam eder.</summary>
+        private static void Rest(ref Carrier c)
         {
-            if (c.Kind == RewardKind.Star)
-            {
-                c.State = CarrierState.Waiting;
-                c.Timer = 0f;
-                return;
-            }
-
-            SpawnPickup(ToPickupKind(c.Kind), c.Transform.position);
-            Release(ref c);
+            c.State = CarrierState.Resting;
+            c.Body.isKinematic = true;
+            c.Collider.enabled = false;
         }
 
         private static void Release(ref Carrier c)
         {
             c.State = CarrierState.Idle;
+            c.Body.isKinematic = true;
+            c.Collider.enabled = false;
             c.Transform.gameObject.SetActive(false);
         }
 
-        /// <summary>Mevcut AirfixPickup sistemiyle tek seferlik kutu (nadir: yalnızca eşya kırıldığında).</summary>
-        private static void SpawnPickup(AirfixPickupKind kind, Vector3 position)
+        /// <summary>
+        /// Havuzdan (toplanıp pasifleşmiş, aynı türde) kutu; yoksa bir kez oluşturulur. Instantiate/Destroy döngüsü yok:
+        /// toplanan kutu SetActive(false) ile havuza döner.
+        /// </summary>
+        private AirfixPickup GetPickup(AirfixPickupKind kind, Vector3 position)
         {
+            for (int i = 0; i < _pickupPool.Count; i++)
+            {
+                AirfixPickup p = _pickupPool[i];
+                if (p == null || p.Kind != kind || p.gameObject.activeSelf) continue;
+                p.transform.position = position;
+                p.gameObject.SetActive(true);
+                return p;
+            }
+
             var go = new GameObject("Reward_" + kind);
             go.SetActive(false);   // Awake, alanlar doldurulana kadar beklesin
+            go.transform.SetParent(transform, false);
             go.transform.position = position;
             var pickup = go.AddComponent<AirfixPickup>();
             JsonUtility.FromJsonOverwrite(PickupJson[(int)kind], pickup);
+            pickup.Preset(_player);
             go.SetActive(true);
+            _pickupPool.Add(pickup);
+            return pickup;
         }
 
         private static AirfixPickupKind ToPickupKind(RewardKind kind)
@@ -512,7 +782,7 @@ namespace AirfixDogfighter.Combat
             switch (kind)
             {
                 case RewardKind.Rockets: return AirfixPickupKind.Rockets;
-                case RewardKind.SuperGun: return AirfixPickupKind.SuperGun;
+                case RewardKind.Fuel: return AirfixPickupKind.Fuel;
                 default: return AirfixPickupKind.Repair;
             }
         }

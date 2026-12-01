@@ -1,3 +1,4 @@
+using AirfixDogfighter.Combat;
 using AirfixDogfighter.Core;
 using UnityEngine;
 using UnityEngine.UI;
@@ -5,7 +6,8 @@ using UnityEngine.UI;
 namespace AirfixDogfighter.UI
 {
     /// <summary>
-    /// Görev arayüzü: sol üstte aktif görev + kalan hedef sayacı, ekranın üst ortasında kısa bildirimler ve
+    /// Görev arayüzü: sol üstte aktif görev + kalan hedef sayacı, altında teknoloji seviyesi paneli (seviye, yıldız ilerlemesi;
+    /// seviye atlayınca ekran ortasında bant), ekranın üst ortasında kısa bildirimler ve
     /// "GÖREV TAMAMLANDI! ZAFER!" ekranı (Tekrar Oyna). Kendi Canvas'ını çalışma anında kurar.
     /// Metinler yalnızca MissionManager.Changed / Notification olaylarında değişir; her karede yalnızca bildirim
     /// görünürken saydamlık güncellenir.
@@ -29,12 +31,42 @@ namespace AirfixDogfighter.UI
         private CanvasGroup _toastGroup;
         private Text _toastText;
         private GameObject _victoryPanel;
+        private Text _victoryScoreText;
+        private Text _victoryKillsText;
         private float _toastTimer;
+
+        [Header("Teknoloji seviyesi")]
+        [SerializeField] private Color _techColor = new Color(0.45f, 0.85f, 1f);
+        [SerializeField] private float _levelUpDuration = 3.2f;
+
+        private static readonly string[] LevelTitles =
+        {
+            "TEKNOLOJİ SEVİYESİ: 1/5", "TEKNOLOJİ SEVİYESİ: 2/5", "TEKNOLOJİ SEVİYESİ: 3/5",
+            "TEKNOLOJİ SEVİYESİ: 4/5", "TEKNOLOJİ SEVİYESİ: 5/5"
+        };
+        private static readonly string[] LevelUpDetails =
+        {
+            "", "SEVİYE 2 — Tüfek hasarı ve atış hızı arttı", "SEVİYE 3 — Çift namlu ateşi!",
+            "SEVİYE 4 — Daha güçlü roketler", "SEVİYE 5 (MAKS) — Üçlü namlu ateşi!"
+        };
+
+        private Text _techTitle;
+        private Text _techStars;
+        private Image _techFill;
+        private Image[] _techPips;
+        private CanvasGroup _levelUpGroup;
+        private RectTransform _levelUpRect;
+        private Text _levelUpDetail;
+        private float _levelUpTimer;
+        private System.Action _onTechChanged;
+        private System.Action<int> _onLevelUp;
 
         private void Awake()
         {
             if (_mission == null) _mission = GetComponent<MissionManager>();
             if (_mission == null) _mission = FindAnyObjectByType<MissionManager>();
+            _onTechChanged = RefreshTech;
+            _onLevelUp = ShowLevelUp;
             Build();
         }
 
@@ -42,27 +74,65 @@ namespace AirfixDogfighter.UI
         {
             MissionManager.Notification += ShowNotification;
             if (_mission != null) _mission.Changed += Refresh;
+            TechLevelManager.Changed += _onTechChanged;
+            TechLevelManager.LevelUp += _onLevelUp;
         }
 
         private void OnDisable()
         {
             MissionManager.Notification -= ShowNotification;
             if (_mission != null) _mission.Changed -= Refresh;
+            TechLevelManager.Changed -= _onTechChanged;
+            TechLevelManager.LevelUp -= _onLevelUp;
         }
 
         private void Start()
         {
             Refresh();
+            RefreshTech();
         }
 
         private void Update()
         {
+            if (_levelUpTimer > 0f)
+            {
+                // Seviye atlama bandı: büyükten oturarak gelir, 3 sn görünür, yumuşakça söner
+                _levelUpTimer -= Time.unscaledDeltaTime;
+                float t = 1f - Mathf.Clamp01(_levelUpTimer / _levelUpDuration);   // 0 → 1
+                _levelUpGroup.alpha = Mathf.Clamp01(Mathf.Min(t * 8f, (1f - t) * 5f));
+                float s = 1f + 0.35f * Mathf.Exp(-t * 14f) + 0.03f * Mathf.Sin(t * 30f) * (1f - t);
+                _levelUpRect.localScale = new Vector3(s, s, 1f);
+                if (_levelUpTimer <= 0f) _levelUpGroup.alpha = 0f;
+            }
+
             if (_toastTimer <= 0f) return;
 
             _toastTimer -= Time.unscaledDeltaTime;
-            float t = _toastTimer / _notificationDuration;
-            _toastGroup.alpha = Mathf.Clamp01(Mathf.Min(t * 4f, (1f - t) * 8f));   // hızlı giriş, yumuşak çıkış
+            float tt = _toastTimer / _notificationDuration;
+            _toastGroup.alpha = Mathf.Clamp01(Mathf.Min(tt * 4f, (1f - tt) * 8f));   // hızlı giriş, yumuşak çıkış
             if (_toastTimer <= 0f) _toastGroup.alpha = 0f;
+        }
+
+        /// <summary>Teknoloji paneli: yalnızca TechLevelManager.Changed olayında (yıldız toplanınca) güncellenir.</summary>
+        private void RefreshTech()
+        {
+            int level = TechLevelManager.Level;
+            _techTitle.text = LevelTitles[Mathf.Clamp(level, 1, TechLevelManager.MaxLevel) - 1];
+            _techStars.text = TechLevelManager.IsMax
+                ? "MAKSİMUM"
+                : TechLevelManager.Stars + " / " + TechLevelManager.StarsRequired + " Yıldız";
+            _techFill.rectTransform.anchorMax = new Vector2(TechLevelManager.Progress01, 1f);
+            for (int i = 0; i < _techPips.Length; i++)
+            {
+                _techPips[i].color = i < level ? _techColor : new Color(1f, 1f, 1f, 0.15f);
+            }
+        }
+
+        private void ShowLevelUp(int level)
+        {
+            _levelUpDetail.text = LevelUpDetails[Mathf.Clamp(level, 1, TechLevelManager.MaxLevel) - 1];
+            _levelUpTimer = _levelUpDuration;
+            _levelUpGroup.alpha = 0f;
         }
 
         private void Refresh()
@@ -70,8 +140,22 @@ namespace AirfixDogfighter.UI
             if (_mission == null) return;
 
             bool victory = _mission.CurrentStage == MissionManager.Stage.Victory;
+            if (victory && !_victoryPanel.activeSelf)
+            {
+                // Zafer istatistikleri yalnızca ekran açılırken bir kez yazılır
+                _victoryScoreText.text = "TOPLAM SKOR: " + AirfixDogfighter.AI.DogfightScore.Score;
+                _victoryKillsText.text = "YOK EDİLEN HEDEF: " + _mission.Kills;
+            }
             _victoryPanel.SetActive(victory);
             _titleText.text = _mission.Title;
+
+            if (_mission.IsFreeFlight)
+            {
+                // Serbest Uçuş: görev sayacı yok, yalnızca düşürülen düşman (olay güdümlü, her kare değil)
+                _counterText.text = "Zamansız keşif  •  Düşürülen düşman: " + _mission.Kills;
+                _progressFill.rectTransform.anchorMax = new Vector2(0f, 1f);
+                return;
+            }
 
             int remaining = Mathf.Max(0, _mission.Remaining);
             int total = Mathf.Max(remaining, _mission.StageTotal);
@@ -125,6 +209,8 @@ namespace AirfixDogfighter.UI
             fill.pivot = Vector2.zero;
             fill.sizeDelta = Vector2.zero;
 
+            BuildTechPanel(root, topLeft);
+
             // Üst orta: bildirim
             Vector2 topCenter = new Vector2(0.5f, 1f);
             Image toastBg = CreateImage("Toast", root, topCenter, new Vector2(0f, -190f), new Vector2(980f, 76f), new Color(0.05f, 0.03f, 0.02f, 0.7f));
@@ -143,16 +229,89 @@ namespace AirfixDogfighter.UI
             _victoryPanel = overlay.gameObject;
 
             Vector2 center = new Vector2(0.5f, 0.5f);
-            CreateText("VictoryTitle", overlayRect, center, new Vector2(0f, 90f), new Vector2(1600f, 120f), 84, TextAnchor.MiddleCenter, _accentColor).text = "GÖREV TAMAMLANDI! ZAFER!";
+            RectTransform card = CreateImage("VictoryCard", overlayRect, center, new Vector2(0f, 10f), new Vector2(1500f, 640f), new Color(0.07f, 0.05f, 0.03f, 0.92f)).rectTransform;
+            CreateImage("BorderTop", card, new Vector2(0.5f, 1f), new Vector2(0f, -4f), new Vector2(1500f, 8f), _accentColor);
+            CreateImage("BorderBottom", card, new Vector2(0.5f, 0f), new Vector2(0f, 4f), new Vector2(1500f, 8f), _accentColor);
 
-            Image buttonImage = CreateImage("ReplayButton", overlayRect, center, new Vector2(0f, -70f), new Vector2(420f, 110f), _accentColor);
-            buttonImage.raycastTarget = true;
-            var button = buttonImage.gameObject.AddComponent<Button>();
-            button.targetGraphic = buttonImage;
-            if (_mission != null) button.onClick.AddListener(_mission.Restart);
-            CreateText("ReplayText", buttonImage.rectTransform, center, Vector2.zero, new Vector2(400f, 100f), 44, TextAnchor.MiddleCenter, new Color(0.12f, 0.07f, 0.03f)).text = "TEKRAR OYNA";
+            Text title = CreateText("VictoryTitle", card, center, new Vector2(0f, 205f), new Vector2(1460f, 110f), 66, TextAnchor.MiddleCenter, _accentColor);
+            title.text = "TEBRİKLER!\nTÜM HİKAYE GÖREVLERİ TAMAMLANDI!";
+            title.lineSpacing = 0.95f;
+            var titleShadow = title.gameObject.AddComponent<Shadow>();
+            titleShadow.effectColor = new Color(0f, 0f, 0f, 0.85f);
+            titleShadow.effectDistance = new Vector2(3f, -3f);
+            CreateText("VictorySubtitle", card, center, new Vector2(0f, 90f), new Vector2(1400f, 40f), 28, TextAnchor.MiddleCenter, new Color(1f, 1f, 1f, 0.7f)).text =
+                "Çalışma Odası • Alt Kat Salonu • Banyo • Üst Kat — konak kurtarıldı";
+
+            _victoryScoreText = CreateText("VictoryScore", card, center, new Vector2(-330f, 0f), new Vector2(640f, 70f), 46, TextAnchor.MiddleCenter, Color.white);
+            _victoryKillsText = CreateText("VictoryKills", card, center, new Vector2(330f, 0f), new Vector2(640f, 70f), 46, TextAnchor.MiddleCenter, Color.white);
+
+            CreateVictoryButton(card, "ReplayButton", "TEKRAR OYNA", new Vector2(-260f, -180f), _accentColor, new Color(0.12f, 0.07f, 0.03f),
+                _mission != null ? new UnityEngine.Events.UnityAction(_mission.Restart) : null);
+            CreateVictoryButton(card, "MenuButton", "ANA MENÜ", new Vector2(260f, -180f), new Color(0.22f, 0.16f, 0.1f), _accentColor,
+                _mission != null ? new UnityEngine.Events.UnityAction(_mission.ReturnToMenu) : null);
 
             _victoryPanel.SetActive(false);
+        }
+
+        private void CreateVictoryButton(RectTransform parent, string objectName, string label, Vector2 position, Color background, Color textColor,
+            UnityEngine.Events.UnityAction onClick)
+        {
+            Vector2 center = new Vector2(0.5f, 0.5f);
+            Image image = CreateImage(objectName, parent, center, position, new Vector2(440f, 110f), background);
+            image.raycastTarget = true;
+            var button = image.gameObject.AddComponent<Button>();
+            button.targetGraphic = image;
+            if (onClick != null) button.onClick.AddListener(onClick);
+            CreateText(objectName + "Text", image.rectTransform, center, Vector2.zero, new Vector2(420f, 100f), 42, TextAnchor.MiddleCenter, textColor).text = label;
+        }
+
+        /// <summary>
+        /// Görev panelinin altında teknoloji paneli: "TEKNOLOJİ SEVİYESİ: n/5", sağda "x / y Yıldız", 5 seviye göstergesi ve
+        /// ilerleme çubuğu. Ekran ortasında (bildirimin altında) "TEKNOLOJİ SEVİYESİ YÜKSELDİ!" bandı.
+        /// </summary>
+        private void BuildTechPanel(RectTransform root, Vector2 topLeft)
+        {
+            const float top = -172f, height = 96f;
+            RectTransform panel = CreateImage("TechPanel", root, topLeft, new Vector2(30f, top), new Vector2(640f, height), _panelColor).rectTransform;
+            panel.pivot = topLeft;
+            CreateImage("Accent", panel, topLeft, Vector2.zero, new Vector2(8f, height), _techColor).rectTransform.pivot = topLeft;
+
+            _techTitle = CreateText("TechTitle", panel, topLeft, new Vector2(24f, -12f), new Vector2(380f, 32f), 26, TextAnchor.UpperLeft, Color.white);
+            _techStars = CreateText("TechStars", panel, Vector2.one, new Vector2(-120f, -28f), new Vector2(220f, 32f), 24, TextAnchor.UpperRight, _techColor);
+
+            // 5 seviye göstergesi (ulaşılan seviyeler dolu)
+            _techPips = new Image[TechLevelManager.MaxLevel];
+            for (int i = 0; i < _techPips.Length; i++)
+            {
+                Image pip = CreateImage("LevelPip", panel, topLeft, new Vector2(24f + i * 46f, -52f), new Vector2(38f, 10f), new Color(1f, 1f, 1f, 0.15f));
+                pip.rectTransform.pivot = topLeft;
+                _techPips[i] = pip;
+            }
+
+            Image barBg = CreateImage("TechBarBg", panel, Vector2.zero, new Vector2(24f, 12f), new Vector2(592f, 10f), new Color(1f, 1f, 1f, 0.15f));
+            barBg.rectTransform.pivot = Vector2.zero;
+            _techFill = CreateImage("TechBarFill", barBg.rectTransform, Vector2.zero, Vector2.zero, Vector2.zero, _techColor);
+            RectTransform fill = _techFill.rectTransform;
+            fill.anchorMin = Vector2.zero;
+            fill.anchorMax = new Vector2(0f, 1f);
+            fill.pivot = Vector2.zero;
+            fill.sizeDelta = Vector2.zero;
+
+            // Seviye atlama bandı
+            Image band = CreateImage("TechLevelUp", root, new Vector2(0.5f, 0.5f), new Vector2(0f, 90f), new Vector2(1160f, 170f), new Color(0.03f, 0.06f, 0.1f, 0.85f));
+            CreateImage("BorderTop", band.rectTransform, new Vector2(0.5f, 1f), new Vector2(0f, -3f), new Vector2(1160f, 6f), _accentColor);
+            CreateImage("BorderBottom", band.rectTransform, new Vector2(0.5f, 0f), new Vector2(0f, 3f), new Vector2(1160f, 6f), _accentColor);
+            Text title = CreateText("Title", band.rectTransform, new Vector2(0.5f, 0.5f), new Vector2(0f, 24f), new Vector2(1140f, 90f), 64, TextAnchor.MiddleCenter, _accentColor);
+            title.text = "TEKNOLOJİ SEVİYESİ YÜKSELDİ!";
+            var shadow = title.gameObject.AddComponent<Shadow>();
+            shadow.effectColor = new Color(0f, 0f, 0f, 0.8f);
+            shadow.effectDistance = new Vector2(3f, -3f);
+            _levelUpDetail = CreateText("Detail", band.rectTransform, new Vector2(0.5f, 0.5f), new Vector2(0f, -44f), new Vector2(1140f, 44f), 32, TextAnchor.MiddleCenter, _techColor);
+            _levelUpGroup = band.gameObject.AddComponent<CanvasGroup>();
+            _levelUpGroup.alpha = 0f;
+            _levelUpGroup.blocksRaycasts = false;
+            _levelUpGroup.interactable = false;
+            _levelUpRect = band.rectTransform;
         }
 
         private Image CreateImage(string objectName, Transform parent, Vector2 anchor, Vector2 position, Vector2 size, Color color)

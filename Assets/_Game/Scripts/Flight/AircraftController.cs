@@ -99,8 +99,18 @@ namespace AirfixDogfighter.Flight
         [SerializeField] private float _takeoffLift = 9f;
         [Tooltip("Kalkışta burnun anında kalkacağı açı (derece).")]
         [SerializeField] private float _takeoffPitch = 14f;
-        [Tooltip("Turbo basılı değilse kalkış için gereken hız oranı (seyir hızına göre).")]
-        [SerializeField, Range(0f, 1f)] private float _takeoffMinSpeedFactor = 0.85f;
+        [Tooltip("Kalkış için gereken yer hızı (m/s; ×3.6 = km/h). 7.5 ≈ 27 km/h. Altında burun kaldırılamaz.")]
+        [SerializeField] private float _takeoffSpeed = 7.5f;
+        [Tooltip("Yerde (pistte) gaz itildikçe hızlanma (m/s²): havadakinden yumuşak, pist boyunca kademeli.")]
+        [SerializeField] private float _groundAcceleration = 5f;
+        [Tooltip("İşaretliyse uçak başlangıçta ve yeniden doğunca pistte tekerlekleri üzerinde, hız 0 ile başlar.")]
+        [SerializeField] private bool _startOnGround;
+
+        [Header("Yakıt")]
+        [Tooltip("Dolu depoyla tam gazda (kol en üstte) uçuş süresi (sn).")]
+        [SerializeField] private float _fuelDurationFullThrottle = 240f;
+        [Tooltip("Dolu depoyla rölantide (kol en altta) süre (sn).")]
+        [SerializeField] private float _fuelDurationIdle = 900f;
 
         [Header("Sıkışma Kurtarma (H / DÜZELT)")]
         [SerializeField] private float _recoverHeight = 2f;
@@ -158,7 +168,9 @@ namespace AirfixDogfighter.Flight
         private bool _isDestroyed;
 
         private const float GroundedGraceTime = 0.15f;
+        private const float StartGroundedTime = 0.5f;   // pistte başlarken ilk temas gelene kadar yerde sayılır
         private const float TakeoffLockTime = 0.6f;
+        private float _fuel = 1f;
         private float _groundedTimer;
         private Vector3 _groundNormal = Vector3.up;
         private float _takeoffLockTimer;
@@ -185,6 +197,14 @@ namespace AirfixDogfighter.Flight
         /// <summary>Zemin, masa üstü gibi yatay bir yüzeye inmiş mi?</summary>
         public bool IsGrounded => _groundedTimer > 0f;
         public bool CanRecover => !_isDestroyed && _recoverCooldownTimer <= 0f;
+        /// <summary>0 = boş, 1 = dolu depo.</summary>
+        public float Fuel01 => _fuel;
+        /// <summary>Yakıt bitti: motor çalışır ama hız _minSpeed'e sabitlenir (limp mode), turbo yok.</summary>
+        public bool IsOutOfFuel => _fuel <= 0f;
+        /// <summary>Pistte (hız 0) başlıyor mu? Serileştirilmiş alan: Awake'ten önce de okunabilir (HUD gaz kolunu MIN'de başlatır).</summary>
+        public bool StartsOnGround => _startOnGround;
+        /// <summary>Kalkış için gereken yer hızı (yakıt bitince _minSpeed'e iner, pistte mahsur kalınmaz).</summary>
+        public float TakeoffSpeed => IsOutOfFuel ? Mathf.Min(_takeoffSpeed, _minSpeed) : _takeoffSpeed;
 
         private void Awake()
         {
@@ -200,9 +220,25 @@ namespace AirfixDogfighter.Flight
 
             _health = _maxHealth;
             _currentSpeed = _cruiseSpeed;
+            if (_startOnGround) BeginOnGround();
 
             _spawnPosition = _transform.position;
             _spawnRotation = _transform.rotation;
+        }
+
+        /// <summary>Pistte, tekerlekleri üzerinde durur halde başla: hız 0, yerde sayılır (ilk temas gelene kadar).</summary>
+        private void BeginOnGround()
+        {
+            _currentSpeed = 0f;
+            _groundedTimer = StartGroundedTime;
+            _groundNormal = Vector3.up;
+        }
+
+        /// <summary>Yakıt paketi: depoyu en fazla %100'e doldurur (amount01 = 1 → tam depo). Normal hız geri gelir.</summary>
+        public void Refuel(float amount01)
+        {
+            if (amount01 <= 0f) return;
+            _fuel = Mathf.Min(1f, _fuel + amount01);
         }
 
         /// <summary>Mobil UI'dan her kare çağrılır. Klavye/gamepad ile toplanır.</summary>
@@ -289,6 +325,8 @@ namespace AirfixDogfighter.Flight
             _takeoffLockTimer = 0f;
             _recoverRequested = false;
             _respawnTimer = 0f;
+            _fuel = 1f;
+            if (_startOnGround) BeginOnGround();
 
             _rb.useGravity = false;
             _rb.constraints = RigidbodyConstraints.FreezeRotation;
@@ -345,6 +383,7 @@ namespace AirfixDogfighter.Flight
             _smoothedInput = Vector2.Lerp(_smoothedInput, _rawInput, 1f - Mathf.Exp(-_inputResponse * dt));
 
             UpdateBoost(dt);
+            UpdateFuel(dt);
             if (IsGrounded) TryTakeoff();
             UpdateSpeed(dt);
             Quaternion rotation = UpdateRotation(dt);
@@ -406,6 +445,7 @@ namespace AirfixDogfighter.Flight
             IsBoosting = _throttleActive
                 ? _boostHeld
                 : _boostHeld && !_brakeHeld && !_boostDepleted && _boostEnergy > 0f;
+            if (_fuel <= 0f) IsBoosting = false;   // yakıtsız turbo yok
             bool drainsEnergy = IsBoosting && !_throttleActive;
 
             if (drainsEnergy)
@@ -442,6 +482,12 @@ namespace AirfixDogfighter.Flight
                         : Mathf.Lerp(taxi, _boostSpeed, (_mobileThrottle - 0.5f) * 2f);
                 }
                 else target = IsBoosting ? _boostSpeed : (IsBraking ? 0f : _cruiseSpeed * _groundSpeedFactor);
+                if (_fuel <= 0f) target = Mathf.Min(target, _minSpeed);
+            }
+            else if (_fuel <= 0f)
+            {
+                // Limp mode: motor durmaz, uçak düşmez; hız en düşük seyir hızına sabitlenir (dalışta da artmaz)
+                target = _minSpeed;
             }
             else
             {
@@ -450,8 +496,17 @@ namespace AirfixDogfighter.Flight
                 target = Mathf.Max(_minSpeed, target);
             }
 
-            float rate = target > _currentSpeed ? _acceleration : _deceleration;
+            float rate = target > _currentSpeed ? (IsGrounded ? _groundAcceleration : _acceleration) : _deceleration;
             _currentSpeed = Mathf.MoveTowards(_currentSpeed, target, rate * dt);
+        }
+
+        /// <summary>Gaz koluna orantılı yakıt tüketimi: kol en altta _fuelDurationIdle, en üstte _fuelDurationFullThrottle sn'de biter.</summary>
+        private void UpdateFuel(float dt)
+        {
+            if (_fuel <= 0f) return;
+            float level = _throttleActive ? _mobileThrottle : (_boostHeld ? 1f : (_brakeHeld ? 0f : 0.5f));
+            float duration = Mathf.Lerp(_fuelDurationIdle, _fuelDurationFullThrottle, level);
+            _fuel = Mathf.Max(0f, _fuel - dt / Mathf.Max(1f, duration));
         }
 
         private Quaternion UpdateRotation(float dt)
@@ -478,6 +533,8 @@ namespace AirfixDogfighter.Flight
 
             // Unity: +X dönüşü burnu aşağı indirir.
             float pitchDelta = -_smoothedInput.y * _pitchRate * turnMul * dt;
+            // Yerde kalkış hızına ulaşmadan burun kalkmaz: uçak tekerlekleri üzerinde kalır
+            if (IsGrounded && pitchDelta < 0f && _currentSpeed < TakeoffSpeed) pitchDelta = 0f;
 
             // Yatay dönüş (banking turn): yatışla orantılı, dünya Y ekseni etrafında.
             float bankRatio = Mathf.Clamp(Mathf.Sin(bankAngle * Mathf.Deg2Rad) / Mathf.Sin(_maxBankAngle * Mathf.Deg2Rad), -1f, 1f);
@@ -519,17 +576,17 @@ namespace AirfixDogfighter.Flight
             _rb.angularVelocity = Vector3.zero;
         }
 
-        /// <summary>Yerdeyken: (Turbo veya yeterli hız) + yukarı girişi ile havalan.</summary>
+        /// <summary>Yerdeyken: kalkış hızına (≈27 km/h) ulaşılmışsa yukarı girişi ile burnu kaldırıp havalan.</summary>
         private void TryTakeoff()
         {
             bool pullUp = _rawInput.y > 0.3f;
-            bool enoughPower = _boostHeld || _currentSpeed >= _cruiseSpeed * _takeoffMinSpeedFactor;
-            if (!pullUp || !enoughPower) return;
+            float takeoffSpeed = TakeoffSpeed;
+            if (!pullUp || _currentSpeed < takeoffSpeed) return;
 
             _groundedTimer = 0f;
             _takeoffLockTimer = TakeoffLockTime;
             _bounceVelocity += _groundNormal * _takeoffLift;
-            _currentSpeed = Mathf.Max(_currentSpeed, _cruiseSpeed);
+            _currentSpeed = Mathf.Max(_currentSpeed, takeoffSpeed);   // sonrasında gaz koluna göre havada hızlanır
 
             Quaternion rotation = _rb.rotation;
             _rb.rotation = Quaternion.AngleAxis(-_takeoffPitch, rotation * Vector3.right) * rotation;
@@ -593,6 +650,7 @@ namespace AirfixDogfighter.Flight
 
             ContactPoint contact = collision.GetContact(0);
             Vector3 normal = GetNormalTowardsSelf(contact);
+            if (TryShatterBreakable(collision.collider, contact.point, normal)) return;
             float impactSpeed = Mathf.Abs(Vector3.Dot(collision.relativeVelocity, normal));
 
             // Yumuşak yere temas = hasarsız iniş (zemin, masa üstü, raf).
@@ -634,6 +692,7 @@ namespace AirfixDogfighter.Flight
 
             ContactPoint contact = collision.GetContact(0);
             Vector3 normal = GetNormalTowardsSelf(contact);
+            if (TryShatterBreakable(collision.collider, contact.point, normal)) return;
 
             // Yerde duruyor/taksi yapıyorsa sürtünme hasarı yok.
             if (IsGroundContact(normal))
@@ -651,6 +710,18 @@ namespace AirfixDogfighter.Flight
                 _scrapeSparkTimer = _scrapeSparkInterval;
                 EmitSparks(contact.point, normal, _sparksPerScrape);
             }
+        }
+
+        /// <summary>
+        /// Gövde kırılabilir bir eşyaya (vazo, tabak, kase, kupa…) çarptı: eşya kırılır, ödül fırlar; uçak sekmez ve hasar almaz.
+        /// Sözlük araması (DamageableRegistry), GetComponent/GC yok.
+        /// </summary>
+        private bool TryShatterBreakable(Collider other, Vector3 point, Vector3 normal)
+        {
+            if (!DamageableRegistry.TryGet(other, out IDamageable damageable) || !(damageable is BreakableProp prop)) return false;
+            prop.Shatter(point, -normal);
+            Impacted?.Invoke(point, 0.15f);   // hafif kamera sarsıntısı
+            return true;
         }
 
         private Vector3 GetNormalTowardsSelf(in ContactPoint contact)

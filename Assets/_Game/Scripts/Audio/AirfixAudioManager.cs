@@ -49,7 +49,9 @@ namespace AirfixDogfighter.Audio
         private AudioClip _windClip;
         private AudioSource _windSource;
 
-        private AudioClip _engineClip, _gunClip, _rocketClip, _explosionClip, _pickupClip, _switchClip, _shatterClip;
+        private System.Action _onDryFired;
+        private AudioClip _engineClip, _gunClip, _rocketClip, _explosionClip, _pickupClip, _switchClip, _shatterClip, _techUpClip, _dryFireClip;
+        private System.Action<int> _onTechLevelUp;
         private AudioSource _engineSource;
         private AudioSource _playerSource;     // 2D: makineli tüfek
         private AudioSource _uiSource;         // 2D: roket, power-up, kapı anahtarı
@@ -73,6 +75,10 @@ namespace AirfixDogfighter.Audio
             _pickupClip = Synthesize("Sfx_Pickup", 0.5f, random, PickupSample);
             _switchClip = Synthesize("Sfx_Switch", 0.6f, random, SwitchSample);
             _shatterClip = Synthesize("Sfx_Shatter", 0.7f, random, ShatterSample);
+            _techUpClip = Synthesize("Sfx_TechLevelUp", 1.5f, random, TechLevelUpSample);
+            _dryFireClip = Synthesize("Sfx_DryFire", 0.09f, random, DryFireSample);
+            _onDryFired = OnDryFired;
+            _onTechLevelUp = OnTechLevelUp;
 
             _engineSource = CreateSource("Engine", 0f);
             _engineSource.clip = _engineClip;
@@ -95,12 +101,14 @@ namespace AirfixDogfighter.Audio
             {
                 _weapons.BulletFired += OnBulletFired;
                 _weapons.RocketFired += OnRocketFired;
+                _weapons.DryFired += _onDryFired;
             }
             CombatFx.ExplosionPlayed += OnExplosion;
             AirfixPickup.Collected += OnPickup;
             DoorSwitchTarget.Activated += OnSwitch;
             BreakableProp.Broken += OnPropBroken;
             BreakableProp.StarCollected += OnStarCollected;
+            TechLevelManager.LevelUp += _onTechLevelUp;
         }
 
         private void OnDisable()
@@ -109,12 +117,14 @@ namespace AirfixDogfighter.Audio
             {
                 _weapons.BulletFired -= OnBulletFired;
                 _weapons.RocketFired -= OnRocketFired;
+                _weapons.DryFired -= _onDryFired;
             }
             CombatFx.ExplosionPlayed -= OnExplosion;
             AirfixPickup.Collected -= OnPickup;
             DoorSwitchTarget.Activated -= OnSwitch;
             BreakableProp.Broken -= OnPropBroken;
             BreakableProp.StarCollected -= OnStarCollected;
+            TechLevelManager.LevelUp -= _onTechLevelUp;
         }
 
         private void Start()
@@ -155,6 +165,13 @@ namespace AirfixDogfighter.Audio
             _playerSource.PlayOneShot(_gunClip, _gunVolume * _masterVolume);
         }
 
+        /// <summary>Boş tetik: metalik kuru "tık" (mermi/roket bitti).</summary>
+        private void OnDryFired()
+        {
+            _uiSource.pitch = 0.95f + Random.value * 0.1f;
+            _uiSource.PlayOneShot(_dryFireClip, _uiVolume * 0.8f * _masterVolume);
+        }
+
         private void OnRocketFired()
         {
             _uiSource.pitch = 1f;
@@ -188,6 +205,12 @@ namespace AirfixDogfighter.Audio
         {
             _uiSource.pitch = 1.3f;
             _uiSource.PlayOneShot(_pickupClip, _uiVolume * _masterVolume);
+        }
+
+        private void OnTechLevelUp(int level)
+        {
+            _uiSource.pitch = 1f + (level - 2) * 0.04f;   // her seviyede biraz daha parlak
+            _uiSource.PlayOneShot(_techUpClip, _uiVolume * _masterVolume);
         }
 
         private void PlayAt(AudioClip clip, Vector3 position, float volume, float pitch)
@@ -380,6 +403,23 @@ namespace AirfixDogfighter.Audio
             return (Sine(hz, t) * 0.6f + Sine(hz * 2f, t) * 0.15f) * env;
         }
 
+        /// <summary>
+        /// Teknoloji seviyesi fanfarı: pirinç tınılı (testere benzeri harmonikler) Do–Mi–Sol–Do' yükselen arpej, son nota uzun
+        /// ve titreşimli (vibrato), üstte hafif parıltı (yüksek oktav). ~1.5 sn.
+        /// </summary>
+        private static float TechLevelUpSample(float t, float d, System.Random r, ref float s)
+        {
+            const float step = 0.13f;
+            int note = Mathf.Min(3, (int)(t / step));
+            float hz = note == 0 ? 523.25f : note == 1 ? 659.25f : note == 2 ? 783.99f : 1046.5f;
+            float local = t - note * step;
+            if (note == 3) hz *= 1f + 0.006f * Sine(6f, t);                       // son notada vibrato
+            float brass = Sine(hz, t) * 0.55f + Sine(hz * 2f, t) * 0.25f + Sine(hz * 3f, t) * 0.12f + Sine(hz * 4f, t) * 0.06f;
+            float env = Mathf.Min(1f, local * 120f) * (note == 3 ? Mathf.Exp(-local * 2.2f) : Mathf.Exp(-local * 9f) * 0.8f + 0.2f);
+            float sparkle = Sine(hz * 4f, t) * Mathf.Exp(-local * 18f) * 0.15f;
+            return (brass + sparkle) * env * 0.85f;
+        }
+
         /// <summary>Mekanik tık + iki tonlu yükselen onay sesi.</summary>
         private static float SwitchSample(float t, float d, System.Random r, ref float s)
         {
@@ -389,6 +429,16 @@ namespace AirfixDogfighter.Audio
             float tone = Mathf.Clamp(Sine(hz, t) * 1.6f, -1f, 1f) * 0.35f;   // yumuşak kare
             float env = Mathf.Min(1f, local * 200f) * Mathf.Exp(-local * 6f);
             return click * 0.8f + tone * env;
+        }
+
+        /// <summary>Kuru tetik: kısa gürültü vuruşu + 2.4 kHz metal "tink" (hızlı sönüm), 20 ms sonra küçük geri tepme.</summary>
+        private static float DryFireSample(float t, float d, System.Random r, ref float s)
+        {
+            float hit = Noise(r) * Mathf.Exp(-t * 900f);
+            float tink = Sine(2400f, t) * Mathf.Exp(-t * 140f) * 0.45f;
+            float t2 = t - 0.022f;
+            float back = t2 > 0f ? (Noise(r) * Mathf.Exp(-t2 * 1200f) * 0.5f + Sine(1700f, t2) * Mathf.Exp(-t2 * 180f) * 0.25f) : 0f;
+            return Mathf.Clamp(hit * 0.7f + tink + back, -1f, 1f);
         }
     }
 }

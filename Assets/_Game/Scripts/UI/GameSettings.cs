@@ -23,9 +23,12 @@ namespace AirfixDogfighter.UI
         }
     }
 
+    /// <summary>Oyun modu: 4 bölümlük hikâye görevi ya da serbest uçuş (tüm kapılar açık, zamansız).</summary>
+    public enum GameMode { Story = 0, FreeFlight = 1 }
+
     /// <summary>
     /// Ana menüde seçilen ve sahneler arasında PlayerPrefs ile taşınan ayarlar:
-    /// ana ses seviyesi, joystick hassasiyeti, Y ekseni ters çevirme ve uçak boya deseni.
+    /// ana ses seviyesi, joystick hassasiyeti, Y ekseni ters çevirme, uçak boya deseni ve oyun modu.
     /// </summary>
     public static class GameSettings
     {
@@ -135,6 +138,20 @@ namespace AirfixDogfighter.UI
         {
             get => Mathf.Clamp(PlayerPrefs.GetInt(PlaneModelKey, 0), 0, PlaneModelNames.Length - 1);
             set => PlayerPrefs.SetInt(PlaneModelKey, Mathf.Clamp(value, 0, PlaneModelNames.Length - 1));
+        }
+
+        // ---------------------------------------------------------------- Oyun modu (ana menü → savaş sahnesi)
+
+        private const string GameModeKey = "Airfix_GameMode";
+
+        /// <summary>
+        /// Ana menüdeki OYNA / GÖREVLER penceresinde seçilen mod; PlayerPrefs ile VictorianAirfixBattle sahnesine aktarılır
+        /// (MissionManager okur). Story = 4 bölümlük hikâye görevi, FreeFlight = tüm kapılar açık, zamansız serbest uçuş.
+        /// </summary>
+        public static GameMode Mode
+        {
+            get => PlayerPrefs.GetInt(GameModeKey, (int)GameMode.Story) == (int)GameMode.FreeFlight ? GameMode.FreeFlight : GameMode.Story;
+            set => PlayerPrefs.SetInt(GameModeKey, (int)value);
         }
 
 

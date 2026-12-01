@@ -1,7 +1,9 @@
+using System;
 using AirfixDogfighter.Flight;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.Rendering;
+using Random = UnityEngine.Random;
 #if ENABLE_INPUT_SYSTEM
 using UnityEngine.InputSystem;
 #endif
@@ -9,9 +11,81 @@ using UnityEngine.InputSystem;
 namespace AirfixDogfighter.Combat
 {
     /// <summary>
+    /// 5 seviyeli teknoloji sistemi (yeni dosya açmamak için silah sistemiyle aynı dosyada; MonoBehaviour değil).
+    /// Görev Seviye 1 ile başlar (MissionManager.Awake → ResetForMission). Kırılan eşyalardan çıkan Teknoloji Yıldızı /
+    /// Amblem'ler toplanır: 1→2: 10, 2→3: 10, 3→4: 10, 4→5: 11 yıldız. Seviye; makineli tüfek hasarı ve atış hızını,
+    /// namlu sayısını (Seviye 3–4 çift, 5 üçlü iz) ve roket hasarı / patlama yarıçapını kademeli artırır.
+    /// Olaylar yalnızca yıldız toplanınca tetiklenir (her kare değil).
+    /// </summary>
+    public static class TechLevelManager
+    {
+        public const int MaxLevel = 5;
+
+        private static readonly int[] StarsToNext = { 10, 10, 10, 11 };
+        private static readonly float[] GunDamage = { 1f, 1.25f, 1.5f, 1.8f, 2.2f };
+        private static readonly float[] GunRate = { 1f, 1.1f, 1.2f, 1.3f, 1.4f };
+        private static readonly int[] GunBarrels = { 1, 1, 2, 2, 3 };
+        private static readonly float[] RocketDamage = { 1f, 1.2f, 1.45f, 1.7f, 2f };
+        private static readonly float[] RocketRadius = { 1f, 1.1f, 1.2f, 1.35f, 1.5f };
+
+        /// <summary>Seviye veya yıldız sayısı değiştiğinde (HUD).</summary>
+        public static event Action Changed;
+        /// <summary>Seviye atlandığında: yeni seviye (bildirim + ses).</summary>
+        public static event Action<int> LevelUp;
+
+        public static int Level { get; private set; } = 1;
+        /// <summary>Mevcut seviyede toplanan yıldız (sonraki seviyeye ilerleme).</summary>
+        public static int Stars { get; private set; }
+        public static bool IsMax => Level >= MaxLevel;
+        /// <summary>Sonraki seviye için gereken yıldız (son seviyede 0).</summary>
+        public static int StarsRequired => IsMax ? 0 : StarsToNext[Level - 1];
+        public static float Progress01 => IsMax ? 1f : (float)Stars / StarsRequired;
+
+        public static float GunDamageMultiplier => GunDamage[Level - 1];
+        public static float GunRateMultiplier => GunRate[Level - 1];
+        public static int Barrels => GunBarrels[Level - 1];
+        public static float RocketDamageMultiplier => RocketDamage[Level - 1];
+        public static float RocketRadiusMultiplier => RocketRadius[Level - 1];
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetStatics()
+        {
+            Level = 1;
+            Stars = 0;
+            Changed = null;
+            LevelUp = null;
+        }
+
+        /// <summary>Görev başında (ve Tekrar Oyna'da) Seviye 1, 0 yıldız.</summary>
+        public static void ResetForMission()
+        {
+            Level = 1;
+            Stars = 0;
+            Changed?.Invoke();
+        }
+
+        /// <summary>Bir Teknoloji Yıldızı / Amblem toplandı. Gereken sayıya ulaşılınca seviye atlanır.</summary>
+        public static void AddStar()
+        {
+            if (IsMax) return;
+            Stars++;
+            if (Stars >= StarsRequired)
+            {
+                Stars -= StarsRequired;
+                Level++;
+                if (IsMax) Stars = 0;
+                LevelUp?.Invoke(Level);
+            }
+            Changed?.Invoke();
+        }
+    }
+
+    /// <summary>
     /// Uçak silah sistemi.
-    /// Birincil: izli mermili makineli tüfek (raycast tabanlı, havuzlanmış görseller, GC yok).
-    /// İkincil: cooldown'lu, hafif güdümlü, alan hasarlı mini roket.
+    /// Birincil: izli mermili makineli tüfek (raycast tabanlı, havuzlanmış görseller, GC yok). Sınırlı cephane: en fazla 300,
+    /// başlangıç 250; her atış (seviye 3+ çoklu namlu dahil tek tetik) 1 mermi harcar, 0'da ateş etmez ve boş tetik tıklar.
+    /// İkincil: cooldown'lu, hafif güdümlü, alan hasarlı mini roket. Sınırlı: en fazla 8, başlangıç 6.
+    /// Cephane Paketi (kırılan eşyadan): +80 mermi, +3 roket.
     /// Girişler: Sol tık / F / Sol Ctrl = ateş, Sağ tık / R = roket, Gamepad RB / LB, mobil UI (SetMobileFire / RequestRocket).
     /// Auto-aim ve roket kilidi TargetRegistry'deki tüm hedeflerde çalışır (balon, kule, düşman uçağı, tank, asker).
     /// </summary>
@@ -20,6 +94,7 @@ namespace AirfixDogfighter.Combat
     public sealed class WeaponSystem : MonoBehaviour
     {
         private const int RaycastBufferSize = 8;
+        private const int IgnoreRaycastMask = 1 << 2;   // ödül kutuları/yıldızlar: mermi ve roketleri durdurmaz
         private const int OverlapBufferSize = 32;
         private const int MaxShotsPerFrame = 3;
 
@@ -63,6 +138,14 @@ namespace AirfixDogfighter.Combat
         [SerializeField] private float _superGunMultiplier = 2f;
         [Tooltip("Hızlı roket paketi etkinken roket bekleme süresi (sn).")]
         [SerializeField] private float _rapidRocketCooldown = 0.3f;
+
+        [Header("Cephane")]
+        [SerializeField] private int _maxAmmo = 300;
+        [SerializeField] private int _startAmmo = 250;
+        [SerializeField] private int _maxRockets = 8;
+        [SerializeField] private int _startRockets = 6;
+        [Tooltip("Mermi bitmişken tetik basılı tutulursa boş tetik sesinin aralığı (sn).")]
+        [SerializeField] private float _dryFireInterval = 0.28f;
 
         [Header("Çarpışma")]
         [SerializeField] private LayerMask _hitMask = ~0;
@@ -110,11 +193,29 @@ namespace AirfixDogfighter.Combat
         private int _muzzleIndex;
         private float _superGunTimer;
         private float _rapidRocketTimer;
+        private int _ammo;
+        private int _rocketsLeft;
+        private float _dryFireTimer;
+        private System.Action _onRespawned;
 
         /// <summary>Her makineli tüfek mermisi çıktığında (ses için).</summary>
         public event System.Action BulletFired;
         /// <summary>Her roket fırlatıldığında (ses için).</summary>
         public event System.Action RocketFired;
+        /// <summary>Mermi/roket bitmişken tetiğe basıldı (boş tetik "tık" sesi).</summary>
+        public event System.Action DryFired;
+
+        public int Ammo => _ammo;
+        public int MaxAmmo => _maxAmmo;
+        public int Rockets => _rocketsLeft;
+        public int MaxRockets => _maxRockets;
+
+        /// <summary>Cephane Paketi: makineli tüfeğe mermi, rampaya roket ekler (kapasiteyle sınırlı).</summary>
+        public void AddAmmo(int bullets, int rockets)
+        {
+            _ammo = Mathf.Clamp(_ammo + bullets, 0, _maxAmmo);
+            _rocketsLeft = Mathf.Clamp(_rocketsLeft + rockets, 0, _maxRockets);
+        }
 
         public float SuperGunRemaining => _superGunTimer;
         public float RapidRocketRemaining => _rapidRocketTimer;
@@ -136,7 +237,7 @@ namespace AirfixDogfighter.Combat
         public ITargetable AimTarget { get; private set; }
         public bool HasAimTarget => AimTarget != null;
         public bool IsFiring => _fireHeld;
-        public bool IsRocketReady => _rocketCooldownTimer <= 0f;
+        public bool IsRocketReady => _rocketCooldownTimer <= 0f && _rocketsLeft > 0;
         /// <summary>1 = roket yeni atıldı, 0 = hazır.</summary>
         public float RocketCooldown01 => _rocketCooldown > 0f ? Mathf.Clamp01(_rocketCooldownTimer / _rocketCooldown) : 0f;
 
@@ -157,6 +258,29 @@ namespace AirfixDogfighter.Combat
 
             BuildBulletPool(cube);
             BuildRocketPool(cube);
+
+            _maxAmmo = Mathf.Max(1, _maxAmmo);
+            _ammo = Mathf.Clamp(_startAmmo, 0, _maxAmmo);
+            _maxRockets = Mathf.Max(1, _maxRockets);
+            _rocketsLeft = Mathf.Clamp(_startRockets, 0, _maxRockets);
+            _onRespawned = OnRespawned;
+        }
+
+        private void OnEnable()
+        {
+            if (_aircraft != null) _aircraft.Respawned += _onRespawned;
+        }
+
+        private void OnDisable()
+        {
+            if (_aircraft != null) _aircraft.Respawned -= _onRespawned;
+        }
+
+        /// <summary>Yeniden doğuşta en az başlangıç cephanesi (fazlası korunur).</summary>
+        private void OnRespawned()
+        {
+            _ammo = Mathf.Max(_ammo, Mathf.Min(_startAmmo, _maxAmmo));
+            _rocketsLeft = Mathf.Max(_rocketsLeft, Mathf.Min(_startRockets, _maxRockets));
         }
 
         private void OnDestroy()
@@ -190,15 +314,18 @@ namespace AirfixDogfighter.Combat
             if (_superGunTimer > 0f) _superGunTimer -= dt;
             if (_rapidRocketTimer > 0f) _rapidRocketTimer -= dt;
 
-            if (_fireHeld && canFire)
+            if (_dryFireTimer > 0f) _dryFireTimer -= dt;
+
+            if (_fireHeld && canFire && _ammo > 0)
             {
                 _fireTimer -= dt;
                 int shots = 0;
-                float rate = _superGunTimer > 0f ? _fireRate * _superGunMultiplier : _fireRate;
+                float rate = (_superGunTimer > 0f ? _fireRate * _superGunMultiplier : _fireRate) * TechLevelManager.GunRateMultiplier;
                 float interval = 1f / Mathf.Max(0.1f, rate);
-                while (_fireTimer <= 0f && shots < MaxShotsPerFrame)
+                while (_fireTimer <= 0f && shots < MaxShotsPerFrame && _ammo > 0)
                 {
-                    FireBullet();
+                    FireVolley();
+                    _ammo--;   // tek tetik = 1 mermi (seviye 3+ çoklu namlu cezalandırılmaz)
                     _fireTimer += interval;
                     shots++;
                 }
@@ -208,9 +335,14 @@ namespace AirfixDogfighter.Combat
             {
                 // Bırakılmışken bekleme birikmesin; ilk basışta anında ateş et.
                 _fireTimer = Mathf.Max(0f, _fireTimer - dt);
+                if (_fireHeld && canFire && _ammo <= 0) DryFire();
             }
 
-            if (_rocketRequested && canFire && IsRocketReady) FireRocket();
+            if (_rocketRequested && canFire)
+            {
+                if (IsRocketReady) FireRocket();
+                else if (_rocketsLeft <= 0) DryFire();
+            }
             _rocketRequested = false;
 
             SimulateBullets(dt);
@@ -254,6 +386,14 @@ namespace AirfixDogfighter.Combat
             _rocketRequested |= rocket;
         }
 
+        /// <summary>Boş tetik: basılı tutulursa _dryFireInterval aralıkla "tık".</summary>
+        private void DryFire()
+        {
+            if (_dryFireTimer > 0f) return;
+            _dryFireTimer = _dryFireInterval;
+            DryFired?.Invoke();
+        }
+
         private static bool IsPointerOverUI()
         {
             EventSystem eventSystem = EventSystem.current;
@@ -262,14 +402,31 @@ namespace AirfixDogfighter.Combat
 
         // ---------------------------------------------------------------- Makineli tüfek
 
-        private void FireBullet()
+        /// <summary>
+        /// Teknoloji seviyesine göre bir atış: Seviye 1–2 tek namlu (sırayla sol/sağ), 3–4 iki namludan aynı anda (çift iz),
+        /// 5'te ek olarak burun hattından üçüncü iz.
+        /// </summary>
+        private void FireVolley()
+        {
+            int barrels = TechLevelManager.Barrels;
+            if (barrels <= 1 || _muzzles.Length < 2)
+            {
+                Transform muzzle = _muzzles[_muzzleIndex];
+                _muzzleIndex = (_muzzleIndex + 1) % _muzzles.Length;
+                FireBullet(muzzle.position);
+                return;
+            }
+
+            Vector3 left = _muzzles[0].position, right = _muzzles[1].position;
+            FireBullet(left);
+            FireBullet(right);
+            if (barrels >= 3) FireBullet((left + right) * 0.5f + _transform.forward * 0.4f);
+        }
+
+        private void FireBullet(Vector3 origin)
         {
             if (_activeBullets >= _bullets.Length) return;
 
-            Transform muzzle = _muzzles[_muzzleIndex];
-            _muzzleIndex = (_muzzleIndex + 1) % _muzzles.Length;
-
-            Vector3 origin = muzzle.position;
             Vector3 direction = _transform.forward;
 
             // Soft auto-aim: en fazla _aimAssistAngle kadar hedefe doğru bük.
@@ -334,7 +491,7 @@ namespace AirfixDogfighter.Combat
         {
             if (DamageableRegistry.TryGet(hit.collider, out IDamageable damageable))
             {
-                float damage = _superGunTimer > 0f ? _bulletDamage * _superGunMultiplier : _bulletDamage;
+                float damage = (_superGunTimer > 0f ? _bulletDamage * _superGunMultiplier : _bulletDamage) * TechLevelManager.GunDamageMultiplier;
                 damageable.TakeDamage(damage, hit.point, hit.normal);
             }
             else
@@ -371,6 +528,7 @@ namespace AirfixDogfighter.Combat
             if (_activeRockets >= _rockets.Length) return;
 
             _rocketCooldownTimer = _rapidRocketTimer > 0f ? Mathf.Min(_rapidRocketCooldown, _rocketCooldown) : _rocketCooldown;
+            _rocketsLeft--;
 
             Vector3 origin = _rocketLauncher != null ? _rocketLauncher.position : _transform.TransformPoint(0f, -0.35f, 0.8f);
             Vector3 direction = _transform.forward;
@@ -431,9 +589,13 @@ namespace AirfixDogfighter.Combat
 
         private void Explode(Vector3 point, Vector3 normal)
         {
-            CombatFx.PlayExplosion(point, 1.3f, _rocketExplosionColor, 6);
+            // Teknoloji seviyesi: hasar ve patlama yarıçapı (görsel boyut da yarıçapla büyür)
+            float radiusMul = TechLevelManager.RocketRadiusMultiplier;
+            float blastRadius = _rocketBlastRadius * radiusMul;
+            float rocketDamage = _rocketDamage * TechLevelManager.RocketDamageMultiplier;
+            CombatFx.PlayExplosion(point, 1.3f * radiusMul, _rocketExplosionColor, 6);
 
-            int count = Physics.OverlapSphereNonAlloc(point, _rocketBlastRadius, _overlapHits, _hitMask, QueryTriggerInteraction.Ignore);
+            int count = Physics.OverlapSphereNonAlloc(point, blastRadius, _overlapHits, (_hitMask | BreakableProp.HitLayers) & ~IgnoreRaycastMask, QueryTriggerInteraction.Ignore);
             int damagedCount = 0;
 
             for (int i = 0; i < count; i++)
@@ -446,9 +608,9 @@ namespace AirfixDogfighter.Combat
                 _damagedThisBlast[damagedCount++] = damageable;
 
                 Vector3 closest = collider.bounds.ClosestPoint(point);
-                float falloff = Mathf.Lerp(1f, 0.4f, Mathf.Clamp01(Vector3.Distance(point, closest) / _rocketBlastRadius));
+                float falloff = Mathf.Lerp(1f, 0.4f, Mathf.Clamp01(Vector3.Distance(point, closest) / blastRadius));
                 Vector3 hitNormal = closest - point;
-                damageable.TakeDamage(_rocketDamage * falloff, closest, hitNormal.sqrMagnitude > 0.0001f ? -hitNormal.normalized : normal);
+                damageable.TakeDamage(rocketDamage * falloff, closest, hitNormal.sqrMagnitude > 0.0001f ? -hitNormal.normalized : normal);
             }
 
             for (int i = 0; i < damagedCount; i++) _damagedThisBlast[i] = null;
@@ -485,7 +647,7 @@ namespace AirfixDogfighter.Combat
 
         private bool TryRaycast(Vector3 origin, Vector3 direction, float distance, out RaycastHit closestHit)
         {
-            int count = Physics.RaycastNonAlloc(origin, direction, _raycastHits, distance, _hitMask, QueryTriggerInteraction.Ignore);
+            int count = Physics.RaycastNonAlloc(origin, direction, _raycastHits, distance, (_hitMask | BreakableProp.HitLayers) & ~IgnoreRaycastMask, QueryTriggerInteraction.Ignore);
 
             closestHit = default;
             float closestDistance = float.MaxValue;
@@ -566,7 +728,8 @@ namespace AirfixDogfighter.Combat
 
         private void BuildBulletPool(Mesh cube)
         {
-            _bullets = new Bullet[Mathf.Max(1, _bulletPoolSize)];
+            // Seviye 5: üçlü namlu × 1.4 atış hızı (+ süper tüfek ×2) → havada ~130 iz olabilir
+            _bullets = new Bullet[Mathf.Max(140, _bulletPoolSize)];
             for (int i = 0; i < _bullets.Length; i++)
             {
                 Transform visual = CreateMeshObject("Tracer", cube, _tracerMaterial, _poolRoot);

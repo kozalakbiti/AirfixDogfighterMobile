@@ -2374,6 +2374,7 @@ namespace AirfixDogfighter.EditorTools
         {
             public Vector3 Point;
             public float Rise;         // altındaki zeminden yükseklik
+            public float Headroom;     // üstteki ilk engele (raf, tavan) kadar boşluk
             public Collider Collider;
             public bool Named;         // masa/sehpa/dolap gibi adlandırılmış
         }
@@ -2453,6 +2454,7 @@ namespace AirfixDogfighter.EditorTools
                                 {
                                     Point = hit.point,
                                     Rise = rise,
+                                    Headroom = headroom,
                                     Collider = hit.collider,
                                     Named = NameHas(hit.collider.transform, FurnitureTopWords)
                                 });
@@ -2728,12 +2730,13 @@ namespace AirfixDogfighter.EditorTools
             return placed;
         }
 
-        private static void CreateEnemyPlane(Materials m, Transform parent, string name, Vector3 position, float yaw, Vector3 patrolCenter, Vector3 patrolExtents, AircraftController player)
+        private static EnemyFighterAI CreateEnemyPlane(Materials m, Transform parent, string name, Vector3 position, float yaw, Vector3 patrolCenter, Vector3 patrolExtents,
+            AircraftController player, AircraftPalette? palette = null)
         {
             GameObject plane = CreatePlaneBody(name, position, yaw, true);
             plane.transform.SetParent(parent, true);
 
-            AircraftModelParts parts = AircraftModelBuilder.Build(plane.transform, m.EnemyPlane);
+            AircraftModelParts parts = AircraftModelBuilder.Build(plane.transform, palette ?? m.EnemyPlane);
 
             var ai = plane.AddComponent<EnemyFighterAI>();
             var so = new SerializedObject(ai);
@@ -2745,6 +2748,7 @@ namespace AirfixDogfighter.EditorTools
             SetVector3(so, "_patrolCenter", patrolCenter);
             SetVector3(so, "_patrolExtents", patrolExtents);
             so.ApplyModifiedPropertiesWithoutUndo();
+            return ai;
         }
 
         /// <summary>4 tank: zemine yakın en açık alanlar (halılar öncelikli), birbirinden uzak; devriye alanı açıklık kadar.</summary>
@@ -2961,6 +2965,2206 @@ namespace AirfixDogfighter.EditorTools
             SetObject(so, "_aircraft", aircraft);
             SetObject(so, "_weapon", aircraft.GetComponent<WeaponSystem>());
             so.ApplyModifiedPropertiesWithoutUndo();
+        }
+
+        // ================================================================ Banyo görünürlüğü (lavabo)
+
+        private static readonly string[] SinkWords = { "sink", "basin", "lavabo", "washbasin", "vanity", "lavatory" };
+
+        /// <summary>
+        /// Wing_Bathroom'daki lavabo ve tüm banyo objeleri hangi mesafeden/açıdan bakılırsa bakılsın görünsün:
+        ///  • LODGroup'lar devre dışı; üst üste çizim olmasın diye yalnızca en detaylı seviye (LOD0) Renderer'ları açık kalır,
+        ///    alt seviyeler kapatılır (tekrar çalıştırmak güvenli).
+        ///  • Occludee/Occluder Static bayrakları temizlenir, Renderer'lar dinamik occlusion culling'den çıkarılır.
+        ///  • Bounds: özel (script ile atanmış) sınırlar sıfırlanır, SkinnedMeshRenderer'lar ekran dışında da güncellenir.
+        ///  • Kapalı kalmış lavabo Renderer'ları açılır. Sahnede ölçek öncesinden kalan baked occlusion verisi varsa temizlenir
+        ///    (konak 10× ölçeklendiği için geçersizdi ve banyo objelerini yanlışlıkla gizliyordu).
+        /// </summary>
+        private static string FixBathroomVisibility(Scene scene)
+        {
+            GameObject wingsGo = FindSceneRoot(scene, WingsRootName);
+            Transform wing = wingsGo != null ? wingsGo.transform.Find(BathroomWing) : null;
+            if (wing == null) return BathroomWing + " yok — atlandı";
+
+            int groups = 0, lowerHidden = 0, lod0Shown = 0;
+            var hiddenLower = new HashSet<Renderer>();
+            foreach (LODGroup g in wing.GetComponentsInChildren<LODGroup>(true))
+            {
+                LOD[] lods = g.GetLODs();
+                int keepLevel = -1;
+                for (int i = 0; i < lods.Length && keepLevel < 0; i++)
+                {
+                    foreach (Renderer r in lods[i].renderers)
+                    {
+                        if (r != null) { keepLevel = i; break; }
+                    }
+                }
+
+                if (keepLevel >= 0)
+                {
+                    var keep = new HashSet<Renderer>();
+                    foreach (Renderer r in lods[keepLevel].renderers)
+                    {
+                        if (r != null) keep.Add(r);
+                    }
+                    for (int i = keepLevel + 1; i < lods.Length; i++)
+                    {
+                        foreach (Renderer r in lods[i].renderers)
+                        {
+                            if (r == null || keep.Contains(r)) continue;
+                            hiddenLower.Add(r);
+                            if (!r.enabled) continue;
+                            Undo.RecordObject(r, "Hide Lower LOD");
+                            r.enabled = false;
+                            lowerHidden++;
+                        }
+                    }
+                    foreach (Renderer r in keep)
+                    {
+                        if (r.enabled) continue;
+                        Undo.RecordObject(r, "Show LOD0");
+                        r.enabled = true;
+                        lod0Shown++;
+                    }
+                }
+
+                if (!g.enabled) continue;
+                Undo.RecordObject(g, "Disable Bathroom LODGroup");
+                g.enabled = false;
+                groups++;
+            }
+
+            const StaticEditorFlags occlusionFlags = StaticEditorFlags.OccludeeStatic | StaticEditorFlags.OccluderStatic;
+            int flagged = 0;
+            foreach (Transform t in wing.GetComponentsInChildren<Transform>(true))
+            {
+                StaticEditorFlags f = GameObjectUtility.GetStaticEditorFlags(t.gameObject);
+                if ((f & occlusionFlags) == 0) continue;
+                Undo.RecordObject(t.gameObject, "Clear Occlusion Static");
+                GameObjectUtility.SetStaticEditorFlags(t.gameObject, f & ~occlusionFlags);
+                flagged++;
+            }
+
+            int dynamicOcclusion = 0, sinks = 0, sinksShown = 0;
+            foreach (Renderer r in wing.GetComponentsInChildren<Renderer>(true))
+            {
+                if (r.allowOcclusionWhenDynamic)
+                {
+                    Undo.RecordObject(r, "Disable Dynamic Occlusion");
+                    r.allowOcclusionWhenDynamic = false;
+                    dynamicOcclusion++;
+                }
+                if (r is SkinnedMeshRenderer skinned && !skinned.updateWhenOffscreen)
+                {
+                    Undo.RecordObject(skinned, "Skinned Bounds");
+                    skinned.updateWhenOffscreen = true;
+                }
+                else if (r is MeshRenderer)
+                {
+                    r.ResetBounds();
+                    r.ResetLocalBounds();
+                }
+
+                if (!IsUnder(r.transform, wing, SinkWords) || hiddenLower.Contains(r)) continue;
+                sinks++;
+                if (r.enabled) continue;
+                Undo.RecordObject(r, "Show Sink");
+                r.enabled = true;
+                sinksShown++;
+            }
+
+            string occlusionData = "";
+            if (StaticOcclusionCulling.umbraDataSize > 0)
+            {
+                StaticOcclusionCulling.Clear();
+                occlusionData = "; ölçek öncesinden kalan baked occlusion verisi temizlendi";
+            }
+
+            return groups + " LODGroup kapatıldı (" + lowerHidden + " alt LOD gizlendi, " + lod0Shown + " LOD0 açıldı), " +
+                   flagged + " objede Occludee/Occluder Static temizlendi, " + dynamicOcclusion + " Renderer dinamik occlusion dışı; lavabo Renderer: " +
+                   sinks + (sinksShown > 0 ? " (" + sinksShown + " kapalıydı → açıldı)" : "") + occlusionData;
+        }
+
+        /// <summary>t ya da root'a kadarki üst objelerinden birinin adı words'ten birini içeriyor mu?</summary>
+        private static bool IsUnder(Transform t, Transform root, string[] words)
+        {
+            for (Transform p = t; p != null && p != root; p = p.parent)
+            {
+                if (ContainsAny(p.name.ToLowerInvariant(), words)) return true;
+            }
+            return false;
+        }
+
+        // ================================================================ Çalışma odası: minyatür maket pistinden kalkış
+
+        private const string LibraryWing = "Wing_Library";
+        private const string RunwayName = "Airfix_LibraryRunway";
+        private const float RunwayMaxLength = 20f;
+        private const float RunwayMinLength = 11f;      // 0 → 27 km/h, 5 m/s² ile ≈ 5.6 birim + gövde boyu + pay
+        private const float RunwayWidth = 5f;
+        private const float RunwayThickness = 0.12f;
+        private const float PlaneBottomOffset = 0.6f;   // CreatePlaneBody collider'ı: merkez −0.15, yükseklik 0.9 → alt yüz −0.6
+        private const float PlaneHalfSpan = 1.8f;
+        private const float RunwayTakeoffSpeed = 7.5f;  // m/s ≈ 27 km/h
+        private const float RunwayGroundAcceleration = 5f;
+
+        private struct RunwayPlan
+        {
+            public Vector3 Start;   // pistin başlangıç kenarı ortası (yüzey kotunda)
+            public Vector3 Dir;     // kalkış yönü (yatay, kapıya doğru)
+            public float Length, Width, Score;
+            public string Where;
+        }
+
+        /// <summary>
+        /// Wing_Library'de (çalışma odası) minyatür maket pisti kurar ve oyuncuyu üzerine taşır:
+        ///  • Yer: yalnızca odanın açık zemini (2.5 birimlik ızgara). Pist açık kapıya (ana salona çıkış) doğru uzanır; pistin
+        ///    iki yanı ve arkasındaki takip kamerası alanı saksı, mobilya, kitaplık ve duvarlardan ≥ 4.5 birim (sığmazsa 4) uzak
+        ///    olmalı — collider'lı objeler fizik kutusuyla, collider'sız saksı/bitki görsel sınırla denetlenir; kameradan uçağa
+        ///    görüş açık, pist sonu açık (≥ 8 birim) olmalı; kapı pist sonundan görünüyorsa büyük öncelik.
+        ///  • Görsel: karton taban (BoxCollider = tekerlek yüzeyi), koyu boyalı şerit, kesikli orta çizgi, eşik çizgileri,
+        ///    kenar çizgileri, yan kenarlarda sıcak beyaz, başta yeşil, sonda kırmızı ışıklı (emissive, gerçek ışık yok) lambalar.
+        ///  • Oyuncu: pist başında tekerlekleri üzerinde, kapıya bakar; _startOnGround = true (hız 0), kalkış hızı ≈ 27 km/h,
+        ///    yerde hızlanma 5 m/s². Yeniden doğuş da pistte olur. Kamera uçağın arkasına alınır.
+        /// Tekrar çalıştırmak eski pisti silip yeniden kurar.
+        /// </summary>
+        private static string BuildLibraryRunway(Scene scene)
+        {
+            GameObject wingsGo = FindSceneRoot(scene, WingsRootName);
+            Transform library = wingsGo != null ? wingsGo.transform.Find(LibraryWing) : null;
+            if (library == null || !TryGetCoreBounds(library, out Bounds core)) return LibraryWing + " yok — pist atlandı";
+            GameObject playerGo = FindSceneRoot(scene, PlayerName);
+            AircraftController aircraft = playerGo != null ? playerGo.GetComponent<AircraftController>() : null;
+            if (aircraft == null) return PlayerName + " yok — pist atlandı";
+
+            Transform old = library.Find(RunwayName);
+            if (old != null) Undo.DestroyObjectImmediate(old.gameObject);
+
+            // Tarama sırasında oyuncu gövdesi (önceki çalıştırmadan pistte duruyor olabilir) ışınlara takılmasın
+            Collider[] playerColliders = playerGo.GetComponentsInChildren<Collider>(false);
+            var wasEnabled = new bool[playerColliders.Length];
+            for (int i = 0; i < playerColliders.Length; i++)
+            {
+                wasEnabled[i] = playerColliders[i].enabled;
+                playerColliders[i].enabled = false;
+            }
+            Physics.SyncTransforms();
+            try
+            {
+                return BuildLibraryRunway(scene, library, wingsGo.transform, core, playerGo, aircraft);
+            }
+            finally
+            {
+                for (int i = 0; i < playerColliders.Length; i++) playerColliders[i].enabled = wasEnabled[i];
+            }
+        }
+
+        private static string BuildLibraryRunway(Scene scene, Transform library, Transform wingsRoot, Bounds core, GameObject playerGo, AircraftController aircraft)
+        {
+
+            // Kapı ağzı (zemin kotunda): pist buna doğru uzanır, kalkınca doğrudan kapıdan çıkılır
+            Vector3 door;
+            float floorY;
+            if (TryGetEntrance(library, wingsRoot.Find(LibraryWing + "_ExitSeal"), out Entrance e))
+            {
+                door = EntrancePoint(e, e.WingFace, e.Pass, e.Floor);
+                floorY = e.Floor;
+            }
+            else
+            {
+                GameObject hinge = FindDeepNamed(scene, LibraryWing + "_DoorHinge");
+                if (hinge != null && TryGetRendererBounds(hinge.transform, out Bounds hb))
+                {
+                    door = new Vector3(hb.center.x, hb.min.y, hb.center.z);
+                    floorY = hb.min.y;
+                }
+                else
+                {
+                    door = new Vector3(core.center.x, core.min.y, core.center.z);
+                    floorY = core.min.y;
+                }
+            }
+
+            bool found = false;
+            RunwayPlan best = default;
+
+            // Yalnızca odanın açık ZEMİNİ (masa üstü yok): pist + iki yanı + arkadaki kamera alanı mobilya, kitaplık, saksı ve
+            // duvarlardan ≥ 4.5 birim uzak olmalı. Collider'ı olmayan küçük eşyalar (saksı, vazo) için görsel sınırlar da denetlenir.
+            List<Bounds> obstacles = CollectRunwayObstacles(scene, core, floorY, playerGo);
+            float[] lengths = { RunwayMaxLength, 16f, 13f, RunwayMinLength };
+            float[] clearances = { RunwayClearance, RunwayMinClearance };   // önce 4.5, olmazsa 4 birim
+            const float step = 2.5f;
+            float usedClearance = 0f;
+            for (int pass = 0; pass < clearances.Length && !found; pass++)
+            {
+                usedClearance = clearances[pass];
+                for (float x = core.min.x + 3f; x <= core.max.x - 3f; x += step)
+                {
+                    for (float z = core.min.z + 3f; z <= core.max.z - 3f; z += step)
+                    {
+                        if (!RaycastSolid(new Vector3(x, floorY + 6f, z), Vector3.down, 12f, out RaycastHit hit)) continue;
+                        if (Mathf.Abs(hit.point.y - floorY) > 1.5f || hit.normal.y < 0.95f) continue;
+                        Vector3 dir = Vector3.ProjectOnPlane(door - hit.point, Vector3.up);
+                        if (dir.sqrMagnitude < 1f) continue;
+                        dir.Normalize();
+                        foreach (float length in lengths)
+                        {
+                            if (TryRunway(hit.point, dir, length, RunwayWidth, usedClearance, "açık zemin", door, obstacles, floorY, ref best, ref found)) break;
+                        }
+                    }
+                }
+            }
+
+            if (!found) return "çalışma odasında pist için yeterince uzun, düz ve çevresi (≥ " + RunwayMinClearance + " birim) boş zemin bulunamadı — oyuncu yerinde bırakıldı";
+            best.Where += ", çevre boşluğu ≥ " + usedClearance.ToString("0.#") + " birim";
+
+            Transform runway = BuildRunwayVisual(library, best);
+
+            // Oyuncu: pist başında, tekerlekleri üzerinde, hız 0
+            Quaternion facing = Quaternion.LookRotation(best.Dir, Vector3.up);
+            Vector3 planePos = best.Start + best.Dir * RunwayPlaneOffset + Vector3.up * (RunwayThickness + PlaneBottomOffset + 0.02f);
+            Undo.RecordObject(playerGo.transform, "Move Player To Runway");
+            playerGo.transform.SetPositionAndRotation(planePos, facing);
+
+            var so = new SerializedObject(aircraft);
+            SetBool(so, "_startOnGround", true);
+            SetFloat(so, "_takeoffSpeed", RunwayTakeoffSpeed);
+            SetFloat(so, "_groundAcceleration", RunwayGroundAcceleration);
+            so.ApplyModifiedProperties();
+
+            int cameras = 0;
+            foreach (GameObject root in scene.GetRootGameObjects())
+            {
+                foreach (ChaseCameraController chase in root.GetComponentsInChildren<ChaseCameraController>(true))
+                {
+                    Undo.RecordObject(chase.transform, "Position Chase Camera");
+                    chase.transform.position = playerGo.transform.TransformPoint(new Vector3(0f, RunwayCameraUp, -RunwayCameraBack));
+                    chase.transform.LookAt(planePos + best.Dir * 6f);
+                    cameras++;
+                }
+            }
+
+            return "pist " + best.Where + ", " + best.Length.ToString("0") + "×" + best.Width.ToString("0.#") + " birim ('" + runway.name +
+                   "'); oyuncu pist başında (hız 0, kalkış ≈ " + (RunwayTakeoffSpeed * 3.6f).ToString("0") + " km/h)" +
+                   (cameras > 0 ? ", kamera arkasına alındı" : "");
+        }
+
+        private const float RunwayClearance = 4.5f;      // pist kenarları / kamera alanı ile saksı, mobilya, duvar arası mesafe
+        private const float RunwayMinClearance = 4f;     // 4.5 sığmazsa (küçük oda) en az bu kadar
+        private const float RunwayPlaneOffset = 2.6f;    // uçak pist başından bu kadar ileride durur
+        private const float RunwayCameraBack = 7.5f;     // ChaseCameraController._offset.z (uçağın arkası)
+        private const float RunwayCameraUp = 2.2f;
+        private const float RunwayClearHeight = 7f;      // zemin üstünde denetlenen yükseklik (uçak + kamera)
+        private const float RunwayMinFloorClear = 0.35f; // bunun altı (halı, kilim, süpürgelik payı) engel sayılmaz
+
+        /// <summary>
+        /// Çalışma odası çevresindeki görünür mesh sınırları (collider'ı olmayan saksı, vazo, bitki dahil). Zemin/tavan, oda
+        /// kabuğu (odanın çoğunu kaplayan tek mesh), oyuncu ve Rigidbody'li birimler hariç.
+        /// </summary>
+        private static List<Bounds> CollectRunwayObstacles(Scene scene, Bounds core, float floorY, GameObject playerGo)
+        {
+            var list = new List<Bounds>();
+            Bounds area = core;
+            area.Expand(new Vector3(20f, 0f, 20f));
+            foreach (GameObject root in scene.GetRootGameObjects())
+            {
+                if (root == playerGo) continue;
+                foreach (Renderer r in root.GetComponentsInChildren<Renderer>(false))
+                {
+                    if (!r.enabled || !(r is MeshRenderer || r is SkinnedMeshRenderer)) continue;
+                    if (r.GetComponentInParent<Rigidbody>() != null) continue;
+                    // Collider'lı mesh'ler (duvar, kitaplık, masa) fizik kutusu testiyle üçgen hassasiyetinde denetlenir; burada
+                    // yalnızca collider'ı olmayanlar (saksı, bitki yaprakları, küçük süs) görsel sınırla eklenir
+                    if (r.GetComponent<Collider>() != null || r.GetComponentInChildren<Collider>() != null) continue;
+                    Bounds b = r.bounds;
+                    if (!b.Intersects(area)) continue;
+                    if (b.max.y < floorY + RunwayMinFloorClear || b.min.y > floorY + RunwayClearHeight) continue;
+                    if (b.size.x > core.size.x * 0.7f && b.size.z > core.size.z * 0.7f) continue;   // oda kabuğu / zemin / tavan
+                    list.Add(b);
+                }
+            }
+            return list;
+        }
+
+        /// <summary>
+        /// Aday pisti doğrular ve en iyi plandan iyiyse kaydeder: düzlük; pistin üstü ve RunwayClearance kadar iki yanı ile
+        /// arkasındaki kamera alanı hem collider (duvar, mobilya) hem görsel sınır (collider'sız saksı) açısından boş; kamera
+        /// noktasından uçağa görüş açık; pist sonu açık. Kapı pist sonundan görünüyorsa büyük öncelik.
+        /// </summary>
+        private static bool TryRunway(Vector3 start, Vector3 dir, float length, float width, float clearance, string where, Vector3 door,
+            List<Bounds> obstacles, float floorY, ref RunwayPlan best, ref bool found)
+        {
+            float surfaceY = start.y;
+            Vector3 right = Vector3.Cross(Vector3.up, dir);
+
+            // Düz ve aynı kotta: boyuna 6 × enine 3 örnek
+            for (int i = 0; i <= 5; i++)
+            {
+                for (int j = -1; j <= 1; j++)
+                {
+                    Vector3 p = start + dir * (length * i / 5f) + right * (j * PlaneHalfSpan);
+                    if (!RaycastSolid(new Vector3(p.x, surfaceY + 1.5f, p.z), Vector3.down, 3f, out RaycastHit h)) return false;
+                    if (Mathf.Abs(h.point.y - surfaceY) > 0.3f || h.normal.y < 0.9f) return false;
+                }
+            }
+
+            // Boşluk bölgesi (pist yerel ekseni): boyuna [−arka, L], enine ±(W/2 + pay); arka = kamera + pay
+            float back = RunwayCameraBack - RunwayPlaneOffset + clearance;
+            float half = width * 0.5f + clearance;
+            float bottom = floorY + RunwayMinFloorClear;
+            Vector3 zoneCenter = start + dir * ((length - back) * 0.5f);
+            zoneCenter.y = (bottom + floorY + RunwayClearHeight) * 0.5f;
+            Vector3 zoneHalf = new Vector3(half, (RunwayClearHeight - RunwayMinFloorClear) * 0.5f, (length + back) * 0.5f);
+            foreach (Collider c in Physics.OverlapBox(zoneCenter, zoneHalf, Quaternion.LookRotation(dir), ~0, QueryTriggerInteraction.Ignore))
+            {
+                if (c.attachedRigidbody == null) return false;   // duvar, mobilya, saksı (birimler/oyuncu yok sayılır)
+            }
+            for (int k = 0; k < obstacles.Count; k++)
+            {
+                if (OverlapsZone(obstacles[k], start, dir, right, -back, length, half)) return false;
+            }
+
+            // Kameranın başlangıç noktasından uçağa görüş açık
+            Vector3 planePos = start + dir * RunwayPlaneOffset + Vector3.up * 1f;
+            Vector3 cameraPos = planePos - dir * RunwayCameraBack + Vector3.up * RunwayCameraUp;
+            if (Physics.Linecast(cameraPos, planePos, ~0, QueryTriggerInteraction.Ignore)) return false;
+
+            // Pist sonu açık olmalı; kapı (ana salona çıkış) görünüyorsa büyük öncelik
+            Vector3 end = start + dir * length + Vector3.up * 2.5f;
+            float ahead = RaycastSolid(end, dir, 80f, out RaycastHit wall) ? wall.distance : 80f;
+            if (ahead < 8f) return false;
+            Vector3 doorAim = door + Vector3.up * 8f;
+            float doorDistance = Vector3.Distance(end, doorAim);
+            bool doorVisible = doorDistance < 3f || !RaycastSolid(end, (doorAim - end) / doorDistance, doorDistance - 3f, out _);
+
+            float score = Mathf.Min(ahead, 60f) + length * 2f + (doorVisible ? 200f : 0f);
+            if (!found || score > best.Score)
+            {
+                best = new RunwayPlan { Start = start, Dir = dir, Length = length, Width = width, Score = score, Where = where };
+                found = true;
+            }
+            return true;
+        }
+
+        /// <summary>Dünya AABB'sinin 8 köşesi pist yerel eksenlerine izdüşürülür; boşluk dikdörtgeniyle kesişiyor mu.</summary>
+        private static bool OverlapsZone(Bounds b, Vector3 start, Vector3 dir, Vector3 right, float aMin, float aMax, float half)
+        {
+            float minA = float.MaxValue, maxA = float.MinValue, minL = float.MaxValue, maxL = float.MinValue;
+            for (int i = 0; i < 4; i++)
+            {
+                Vector3 corner = new Vector3((i & 1) == 0 ? b.min.x : b.max.x, start.y, (i & 2) == 0 ? b.min.z : b.max.z) - start;
+                float a = Vector3.Dot(corner, dir), l = Vector3.Dot(corner, right);
+                if (a < minA) minA = a;
+                if (a > maxA) maxA = a;
+                if (l < minL) minL = l;
+                if (l > maxL) maxL = l;
+            }
+            return maxA > aMin && minA < aMax && maxL > -half && minL < half;
+        }
+
+        /// <summary>Pist görseli (yerel: z = pist boyunca 0…L, x = enine, y = yüzeyden yukarı). Yalnızca taban collider'lıdır.</summary>
+        private static Transform BuildRunwayVisual(Transform library, RunwayPlan plan)
+        {
+            Material board = GetOrCreateMaterial(MaterialFolder, "Runway_Cardboard", new Color(0.62f, 0.47f, 0.3f), LitShader, 0.1f);
+            Material strip = GetOrCreateMaterial(MaterialFolder, "Runway_Strip", new Color(0.2f, 0.21f, 0.22f), LitShader, 0.15f);
+            Material paint = GetOrCreateMaterial(MaterialFolder, "Runway_Paint", new Color(0.95f, 0.94f, 0.88f), LitShader, 0.2f);
+            Material lampBase = GetOrCreateMaterial(MaterialFolder, "Runway_LampBase", new Color(0.12f, 0.12f, 0.12f), LitShader, 0.4f);
+            Material lampWhite = GetOrCreateEmissiveMaterial(MaterialFolder, "Runway_LampWhite", new Color(1f, 0.9f, 0.65f), 3f);
+            Material lampGreen = GetOrCreateEmissiveMaterial(MaterialFolder, "Runway_LampGreen", new Color(0.2f, 1f, 0.35f), 3f);
+            Material lampRed = GetOrCreateEmissiveMaterial(MaterialFolder, "Runway_LampRed", new Color(1f, 0.15f, 0.1f), 3f);
+
+            var rootGo = new GameObject(RunwayName);
+            Undo.RegisterCreatedObjectUndo(rootGo, "Create Library Runway");
+            Transform root = rootGo.transform;
+            root.SetParent(library, false);
+            root.SetPositionAndRotation(plan.Start, Quaternion.LookRotation(plan.Dir, Vector3.up));
+            Vector3 ls = library.lossyScale;
+            root.localScale = new Vector3(1f / Mathf.Abs(ls.x), 1f / Mathf.Abs(ls.y), 1f / Mathf.Abs(ls.z));   // dünya ölçeği 1
+
+            float L = plan.Length, W = plan.Width, T = RunwayThickness;
+            float paintY = T + 0.026f;
+
+            Transform boardPart = Part(root, PrimitiveType.Cube, "Board", new Vector3(0f, T * 0.5f, L * 0.5f), Vector3.zero, new Vector3(W + 0.8f, T, L + 0.8f), board, false);
+            boardPart.gameObject.AddComponent<BoxCollider>();   // tekerlek yüzeyi
+            Part(root, PrimitiveType.Cube, "Strip", new Vector3(0f, T + 0.01f, L * 0.5f), Vector3.zero, new Vector3(W, 0.02f, L), strip, false);
+
+            // Kesikli orta çizgi + kenar çizgileri
+            for (float z = 2.6f; z <= L - 2.6f; z += 2f)
+            {
+                Part(root, PrimitiveType.Cube, "CenterDash", new Vector3(0f, paintY, z), Vector3.zero, new Vector3(0.16f, 0.012f, 1f), paint, false);
+            }
+            for (int s = -1; s <= 1; s += 2)
+            {
+                Part(root, PrimitiveType.Cube, "EdgeLine", new Vector3(s * (W * 0.5f - 0.15f), paintY, L * 0.5f), Vector3.zero, new Vector3(0.08f, 0.012f, L), paint, false);
+            }
+
+            // Eşik çizgileri (iki uçta, "piyano tuşları")
+            for (int k = 0; k < 6; k++)
+            {
+                float x = -W * 0.5f + 0.5f + k * (W - 1f) / 5f;
+                Part(root, PrimitiveType.Cube, "Threshold", new Vector3(x, paintY, 0.9f), Vector3.zero, new Vector3(0.3f, 0.012f, 1.2f), paint, false);
+                Part(root, PrimitiveType.Cube, "Threshold", new Vector3(x, paintY, L - 0.9f), Vector3.zero, new Vector3(0.3f, 0.012f, 1.2f), paint, false);
+            }
+
+            // Kenar ışıkları: yanlarda sıcak beyaz, başta yeşil, sonda kırmızı
+            int rows = Mathf.Max(2, Mathf.RoundToInt(L / 2f) + 1);
+            for (int i = 0; i < rows; i++)
+            {
+                float z = L * i / (rows - 1);
+                Material lamp = i == 0 ? lampGreen : i == rows - 1 ? lampRed : lampWhite;
+                for (int s = -1; s <= 1; s += 2) RunwayLamp(root, new Vector3(s * (W * 0.5f + 0.25f), T, z), lamp, lampBase);
+            }
+            for (int k = 1; k <= 3; k++)
+            {
+                float x = -W * 0.5f + k * W / 4f;
+                RunwayLamp(root, new Vector3(x, T, -0.25f), lampGreen, lampBase);
+                RunwayLamp(root, new Vector3(x, T, L + 0.25f), lampRed, lampBase);
+            }
+
+            foreach (Transform t in root.GetComponentsInChildren<Transform>(true))
+            {
+                GameObjectUtility.SetStaticEditorFlags(t.gameObject, StaticEditorFlags.BatchingStatic);
+            }
+            return root;
+        }
+
+        private static void RunwayLamp(Transform root, Vector3 local, Material bulb, Material lampBase)
+        {
+            Part(root, PrimitiveType.Cylinder, "LampBase", local + new Vector3(0f, 0.04f, 0f), Vector3.zero, new Vector3(0.22f, 0.04f, 0.22f), lampBase, false);
+            Part(root, PrimitiveType.Sphere, "Lamp", local + new Vector3(0f, 0.16f, 0f), Vector3.zero, new Vector3(0.2f, 0.2f, 0.2f), bulb, false);
+        }
+
+        private const string LibraryInnerSwitchSuffix = "_Switch_Inner";
+        private const float SwitchAimHeight = 12f;     // zeminden: pistten kalkan uçağın uçuş yüksekliği (≈ 1.2 m)
+
+        /// <summary>
+        /// Çalışma odası kapısı ve anahtarları:
+        ///  • Kapı oyun başında KAPALI (_startOpen = false): oyuncu pistten kalkınca içerideki anahtarı vurup çıkar.
+        ///  • Dış (konak tarafı) anahtar onarılır: katman Default, alt objelerdeki fazladan collider'lar silinir, duvar yüzeyine
+        ///    yeniden oturtulur (duvarın içine gömülüyse mermi önce duvara çarpıyordu). Katı BoxCollider'ı çalışma anında kurulur.
+        ///  • Birebir kopyası odanın İÇ duvarına, kapının yanına (menteşeden uzak tarafa), zeminden ≈ 12 birim yükseğe, odaya
+        ///    bakacak şekilde konur; _master = dış anahtar. Hangisi vurulursa kapı açılır/kapanır, iki ışık birlikte güncellenir.
+        /// Tekrar çalıştırmak iç kopyayı silip yeniden kurar.
+        /// </summary>
+        private static string SetupLibrarySwitches(Scene scene)
+        {
+            GameObject switchesGo = FindSceneRoot(scene, SwitchesRootName);
+            GameObject wingsGo = FindSceneRoot(scene, WingsRootName);
+            Transform switchesRoot = switchesGo != null ? switchesGo.transform : null;
+            Transform library = wingsGo != null ? wingsGo.transform.Find(LibraryWing) : null;
+            if (switchesRoot == null || library == null) return SwitchesRootName + " / " + LibraryWing + " yok — önce oyun sistemlerini kurun";
+
+            DoorSwitchTarget outer = null;
+            Transform oldInner = switchesRoot.Find(LibraryWing + LibraryInnerSwitchSuffix);
+            if (oldInner != null) Undo.DestroyObjectImmediate(oldInner.gameObject);
+            foreach (DoorSwitchTarget sw in switchesRoot.GetComponentsInChildren<DoorSwitchTarget>(true))
+            {
+                var so = new SerializedObject(sw);
+                var door = so.FindProperty("_door").objectReferenceValue as Transform;
+                if (sw.name.Contains(LibraryWing) || (door != null && door.name.Contains(LibraryWing))) { outer = sw; break; }
+            }
+            if (outer == null) return "çalışma odası kapı anahtarı bulunamadı — önce oyun sistemlerini kurun";
+
+            // Dış anahtar: kapalı başlat + onar
+            var outerSo = new SerializedObject(outer);
+            SetBool(outerSo, "_startOpen", false);
+            SetObject(outerSo, "_master", null);
+            outerSo.ApplyModifiedProperties();
+            string repair = RepairSwitch(outer.gameObject, library);
+            Physics.SyncTransforms();
+
+            // İç kopya: kapı ağzının oda tarafındaki duvar
+            if (!TryGetEntrance(library, wingsGo.transform.Find(LibraryWing + "_ExitSeal"), out Entrance e))
+            {
+                return "kapı başlangıçta kapalı, dış anahtar " + repair + "; giriş bulunamadı — iç anahtar konamadı";
+            }
+            Transform hinge = outerSo.FindProperty("_door").objectReferenceValue as Transform;
+            if (!TryFindInnerSwitchSpot(library, e, hinge, out Vector3 pos, out Vector3 facing, out string where))
+            {
+                return "kapı başlangıçta kapalı, dış anahtar " + repair + "; iç duvarda uygun yer bulunamadı — iç anahtar konamadı";
+            }
+
+            var innerGo = new GameObject(LibraryWing + LibraryInnerSwitchSuffix);
+            Undo.RegisterCreatedObjectUndo(innerGo, "Create Inner Library Switch");
+            innerGo.transform.SetParent(switchesRoot, false);
+            innerGo.transform.SetPositionAndRotation(pos, Quaternion.LookRotation(facing, Vector3.up));
+            innerGo.layer = 0;
+            var inner = innerGo.AddComponent<DoorSwitchTarget>();
+            EditorUtility.CopySerialized(outer, inner);   // birebir aynı görünüm / mesajlar
+            var innerSo = new SerializedObject(inner);
+            SetObject(innerSo, "_door", null);            // kapıyı yalnızca dış (ana) anahtar sürer
+            SetObject(innerSo, "_master", outer);
+            SetBool(innerSo, "_hasClosedPose", false);
+            SetBool(innerSo, "_startOpen", false);
+            innerSo.ApplyModifiedPropertiesWithoutUndo();
+
+            return "kapı başlangıçta KAPALI; dış anahtar " + repair + "; iç anahtar " + where + " (iki anahtar senkron aç/kapa)";
+        }
+
+        /// <summary>Anahtar objesi: Default katman, çocuklarda collider yok, duvar yüzeyinin 5 cm önünde.</summary>
+        private static string RepairSwitch(GameObject go, Transform library)
+        {
+            Undo.RecordObject(go, "Repair Switch");
+            go.layer = 0;
+            go.tag = "Untagged";
+            int removed = 0;
+            foreach (Collider c in go.GetComponentsInChildren<Collider>(true))
+            {
+                if (c.gameObject == go) continue;
+                Undo.DestroyObjectImmediate(c);
+                removed++;
+            }
+            BoxCollider own = go.GetComponent<BoxCollider>();
+            if (own != null) Undo.DestroyObjectImmediate(own);   // çalışma anında doğru boyutta yeniden kurulur
+
+            Transform t = go.transform;
+            Vector3 facing = t.forward;
+            string seat = "duvar yüzeyi bulunamadı (yerinde)";
+            if (RaycastSolid(t.position + facing * 8f, -facing, 12f, out RaycastHit wall) && !wall.collider.transform.IsChildOf(library) &&
+                Vector3.Dot(wall.normal, facing) > 0.6f)
+            {
+                Undo.RecordObject(t, "Seat Switch On Wall");
+                t.position = wall.point + facing * 0.05f;
+                seat = "duvar yüzeyine oturtuldu";
+            }
+            return "onarıldı (Default katman, " + removed + " fazla collider silindi, " + seat + ")";
+        }
+
+        /// <summary>
+        /// Odanın içinden kapı duvarına doğru ışın: kapı ağzının iki yanında (önce menteşeden uzak taraf), 4–12 birim yana,
+        /// zeminden ≈ 12 birim yükseklikte, odaya ait düz bir duvar yüzü arar. Önünde 6 birim boşluk olmalı (nişan alınabilsin).
+        /// </summary>
+        private static bool TryFindInnerSwitchSpot(Transform library, Entrance e, Transform hinge, out Vector3 pos, out Vector3 facing, out string where)
+        {
+            pos = default;
+            where = null;
+            facing = (e.AlongX ? Vector3.right : Vector3.forward) * e.Sign;   // konaktan odaya = odanın içine bakar
+            float hw = e.HalfWidth;
+
+            float hingeSide = 1f;
+            if (hinge != null)
+            {
+                Vector3 lateral = e.AlongX ? Vector3.forward : Vector3.right;
+                Vector3 doorCenter = EntrancePoint(e, e.WingFace, e.Pass, e.Floor);
+                hingeSide = Vector3.Dot(hinge.position - doorCenter, lateral) >= 0f ? 1f : -1f;
+            }
+
+            float[] offsets = { 4f, 6f, 8f, 12f };
+            float[] heights = { SwitchAimHeight, SwitchAimHeight + 4f, SwitchAimHeight - 3f };
+            for (int side = 0; side < 2; side++)
+            {
+                float s = side == 0 ? -hingeSide : hingeSide;   // önce menteşeden uzak taraf (açık kanat anahtarı örtmesin)
+                foreach (float h in heights)
+                {
+                    foreach (float off in offsets)
+                    {
+                        Vector3 origin = EntrancePoint(e, e.WingFace + e.Sign * 30f, e.Pass + s * (hw + off), e.Floor + h);
+                        if (!RaycastSolid(origin, -facing, 40f, out RaycastHit hit)) continue;
+                        if (!hit.collider.transform.IsChildOf(library) || Vector3.Dot(hit.normal, facing) < 0.8f) continue;
+                        float fromDoorPlane = Mathf.Abs(Vector3.Dot(hit.point - EntrancePoint(e, e.WingFace, e.Pass, e.Floor), facing));
+                        if (fromDoorPlane > 6f) continue;   // kapı duvarı değil (önündeki mobilya)
+                        Vector3 p = hit.point + facing * 0.05f;
+                        if (Physics.CheckBox(p + facing * 3.5f, new Vector3(2f, 2f, 3f), Quaternion.LookRotation(facing), ~0, QueryTriggerInteraction.Ignore)) continue;
+                        pos = p;
+                        where = "iç duvarda, kapının " + (s == -hingeSide ? "kol (serbest kenar)" : "menteşe") + " tarafında, " + off.ToString("0") +
+                                " birim yanda, zeminden " + h.ToString("0") + " birim";
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        // ================================================================ Sabit ganimet kutuları kaldırılır
+
+        /// <summary>
+        /// Sahnede kendiliğinden duran (zemin, masa, avize altı, merdiven, küvet, kitaplık önü, yakıt) ve periyodik yeniden
+        /// doğan TÜM AirfixPickup objelerini ve Airfix_Pickups kökünü siler: ganimet yalnızca kırılan eşyalardan çıkar.
+        /// (Çalışma anında da sahneye gömülü kutu kendini yok eder; bkz. AirfixPickup.)
+        /// </summary>
+        private static string RemoveScenePickups(Scene scene)
+        {
+            int removed = 0;
+            foreach (GameObject root in scene.GetRootGameObjects())
+            {
+                foreach (AirfixPickup p in root.GetComponentsInChildren<AirfixPickup>(true))
+                {
+                    if (p == null) continue;
+                    Undo.DestroyObjectImmediate(p.gameObject);
+                    removed++;
+                }
+            }
+            GameObject pickupsRoot = FindSceneRoot(scene, PickupsRootName);
+            if (pickupsRoot != null) Undo.DestroyObjectImmediate(pickupsRoot);
+            return removed + " sabit kutu silindi (ganimet yalnızca kırılan eşyalardan)";
+        }
+
+        // ================================================================ Kırılabilir seramikler (Ancient Pots + Mugs, Bowls and Plates)
+
+        private const string CeramicsRootName = "Airfix_Ceramics";
+        private const string AncientPotsFolder = "Assets/Ancient Pots";
+        private const string MugsPackFolder = "Assets/Mugs, Bowls and Plates";
+        private const int TablewareMansionGroups = 12;      // konak: masa/sehpa başına bir grup (2–4 parça)
+        private const int TablewareWingGroups = 3;
+        private const int TablewarePerGroupMax = 4;
+        private const int PotsMansionCount = 18;            // zemin kat + üst kat koridorları
+        private const int PotsPerWing = 4;
+        private const float TableMinRise = 3.5f;            // 35 cm (sehpa) … 1.1 m (yemek masası / çalışma masası)
+        private const float TableMaxRise = 11f;
+        private const float TableMinHeadroom = 12f;         // üstünde raf/kitaplık katı varsa (iç raf) yüzey reddedilir
+        private const float TableGroupSpacing = 10f;
+        private const float PotSpacing = 10f;
+        private const float PotWallReach = 16f;             // zemin örneğinden en yakın duvara bu mesafeye kadar kaydırılır
+        private const float PotWallGap = 0.35f;
+        private const float PotFrontClear = 14f;            // önü açık olmalı (kapı aralığına/dar geçide konmaz)
+        private const float CeramicPlayerClearance = 18f;
+        private const float CeramicRunwayClearance = 10f;
+        private const float SeatTolerance = 0.15f;          // taban ile yüzey arası izin verilen en büyük fark (boşluk yok)
+
+        private enum CeramicKind { Pot, Plate, Bowl, Mug }
+
+        // Hedef en büyük boyut (birim; 1 m = 10) — maket ölçeği: konağın gerçek ölçüsüne göre (tabak ≈ 27 cm, kupa ≈ 12 cm,
+        // yer vazosu 50–75 cm). İnce parçaların collider'ı FitSolidBox'ta en az 0.8 birim (mermi ıskalamaz).
+        private static readonly Vector2[] CeramicSize = { new Vector2(5f, 7.5f), new Vector2(2.5f, 3f), new Vector2(1.7f, 2.2f), new Vector2(1.15f, 1.45f) };
+        private static readonly float[] CeramicHealth = { 16f, 8f, 8f, 6f };
+        private static readonly Color[] CeramicShardColor =
+        {
+            new Color(0.66f, 0.4f, 0.24f),    // pişmiş toprak çömlek
+            new Color(0.93f, 0.92f, 0.88f),   // porselen tabak
+            new Color(0.9f, 0.88f, 0.82f),    // kase
+            new Color(0.88f, 0.86f, 0.8f)     // kupa
+        };
+
+        // Tabak/kase/kupa yalnızca bu adları taşıyan mobilyanın üstüne (masa, yemek masası, sehpa, çalışma masası)
+        private static readonly string[] TableWords = { "table", "desk", "masa", "sehpa", "coffee", "teapoy" };
+        // Kitaplık, raf, dolap, tırabzan, merdiven, pencere eşiği vb. asla (adı "table" içerse bile: "bookcase_table").
+        // NameHas 4 üst kademeye bakar: "floor", "wall", "bed" gibi oda/klasör adlarında geçen kelimeler bilinçli olarak yok.
+        private static readonly string[] TableExcludeWords =
+        {
+            "book", "shelf", "case", "cabinet", "cupboard", "wardrobe", "rail", "banister", "baluster", "balust", "newel", "stair",
+            "window", "sill", "chair", "sofa", "couch", "lamp", "piano", "mantel", "fireplace", "bedframe", "headboard",
+            "kitap", "raf", "dolap", "korkuluk", "merdiven", "pencere", "plane", "runway", "pickup", "soldier", "tank"
+        };
+        private static readonly string[] PotFloorExcludeWords = { "stair", "step", "rug_runner", "runway", "bath", "tub", "shower", "merdiven" };
+        private static readonly string[] HearthWords = { "fireplace", "hearth", "mantel", "chimney", "somine", "şömine" };
+        private static readonly string[] DoorWords = { "door", "kapi", "kapı", "gate" };
+
+        private struct CeramicSource
+        {
+            public GameObject Prefab;
+            public CeramicKind Kind;
+        }
+
+        private struct PotSpot
+        {
+            public Vector3 Point;
+            public float Yaw;
+            public float Score;
+        }
+
+        /// <summary>
+        /// 1) Ancient Pots ve Mugs, Bowls and Plates paketlerindeki materyalleri URP Lit'e çevirir.
+        /// 2) Airfix_Ceramics'i tamamen silip yeniden kurar: eski sürümün havada asılı kalan, tırabzan üstüne veya kitaplık
+        ///    içine sıkışan tüm parçaları temizlenir.
+        /// 3) Tabak, kase, kupa: YALNIZCA adı masa/sehpa olan, görünür mesh'i yüzeyle aynı kotta biten, üstü açık (iç raf değil)
+        ///    yüzeylere; ışınla bulunan tam yüzey yüksekliğine oturtulur, masa başına 2–4 parçalık doğal gruplar (tabak + kase +
+        ///    kupa) halinde. Her parçanın tabanı 5 noktadan ışınla doğrulanır (yüzeyle arasında boşluk yok, kenardan taşmıyor).
+        /// 4) Vazo/antik testi: YALNIZCA zeminde (zemin kat, üst kat koridorları, ek odalar); en yakın duvarın dibine kaydırılır,
+        ///    oda köşeleri ve şömine yanları öncelikli; önü açık olmayan (kapı aralığı, dar geçit), merdiven ve pist yakını reddedilir.
+        ///    Taban ışınla tam zemine oturtulur.
+        /// Her eşya: katı BoxCollider + BreakableProp (_preplaced). Sabit tohum: aynı yerleşim.
+        /// </summary>
+        private static string PlaceCeramics(Scene scene)
+        {
+            var notes = new List<string>();
+            int converted = ThirdPartyMaterialConverter.ConvertFolders(new[] { AncientPotsFolder, MugsPackFolder }, notes);
+            string matInfo = converted + " materyal URP Lit'e çevrildi";
+
+            List<CeramicSource>[] sources = LoadCeramicSources();
+            int kinds = 0;
+            for (int i = 0; i < sources.Length; i++) if (sources[i].Count > 0) kinds++;
+            if (kinds == 0) return matInfo + "; paket prefab/modeli bulunamadı — yerleştirme atlandı";
+
+            GameObject old = FindSceneRoot(scene, CeramicsRootName);
+            if (old != null) Undo.DestroyObjectImmediate(old);
+            Physics.SyncTransforms();
+
+            GameObject mansionGo = FindSceneRoot(scene, MansionRootName);
+            if (mansionGo == null || !TryGetRendererBounds(mansionGo.transform, out Bounds mansionBounds)) return matInfo + "; " + MansionRootName + " yok — yerleştirme atlandı";
+
+            var root = new GameObject(CeramicsRootName);
+            Undo.RegisterCreatedObjectUndo(root, "Create Ceramics");
+            SceneManager.MoveGameObjectToScene(root, scene);
+
+            GameObject playerGo = FindSceneRoot(scene, PlayerName);
+            var avoid = new List<Bounds>();
+            if (playerGo != null) avoid.Add(new Bounds(playerGo.transform.position, Vector3.one * CeramicPlayerClearance * 2f));
+
+            var rng = new System.Random(1578);
+            var counts = new int[4];
+            var takenTables = new List<Vector3>();
+            var takenPots = new List<Vector3>();
+            var usedSurfaces = new HashSet<Collider>();
+            List<Bounds> hearths = CollectHearthBounds(scene);
+
+            var report = new List<string>();
+            GameObject wingsGo = FindSceneRoot(scene, WingsRootName);
+            var wingRoots = new List<Transform>();
+            if (wingsGo != null)
+            {
+                foreach (Transform wing in wingsGo.transform)
+                {
+                    if (!wing.name.StartsWith("Wing_", System.StringComparison.Ordinal) || IsWingAux(wing.name)) continue;
+                    wingRoots.Add(wing);
+                    Transform runway = wing.Find(RunwayName);
+                    if (runway != null && TryGetRendererBounds(runway, out Bounds rb))
+                    {
+                        rb.Expand(new Vector3(CeramicRunwayClearance * 2f, 40f, CeramicRunwayClearance * 2f));
+                        avoid.Add(rb);
+                    }
+                }
+                foreach (Transform wing in wingRoots)
+                {
+                    if (!TryGetCoreBounds(wing, out Bounds core)) continue;
+                    Survey ws = Survey.Run(core).Within(wing);
+                    bool study = wing.name == LibraryWing;   // Hikaye Görev 1: tekno seviyesi için bolca kırılabilir
+                    int t = PlaceTableware(ws.Tops, study ? TablewareWingGroups * 2 : TablewareWingGroups, root.transform, sources, rng, takenTables, usedSurfaces, counts, avoid, null);
+                    int p = PlacePots(ws.Floors, study ? PotsPerWing * 2 : PotsPerWing, root.transform, sources, rng, takenPots, counts, avoid, hearths, null);
+                    report.Add(wing.name + " " + t + "+" + p);
+                }
+            }
+
+            Survey survey = Survey.Run(mansionBounds);
+            int mt = PlaceTableware(survey.Tops, TablewareMansionGroups, root.transform, sources, rng, takenTables, usedSurfaces, counts, avoid, wingRoots);
+            int mp = PlacePots(survey.Floors, PotsMansionCount, root.transform, sources, rng, takenPots, counts, avoid, hearths, wingRoots);
+            report.Insert(0, "konak " + mt + "+" + mp);
+
+            int total = counts[0] + counts[1] + counts[2] + counts[3];
+            return matInfo + "; eski seramikler temizlendi; " + total + " kırılabilir eşya (" + counts[0] + " vazo/testi zeminde, " + counts[1] + " tabak, " +
+                   counts[2] + " kase, " + counts[3] + " kupa masa/sehpa üstünde) → " + string.Join(", ", report) + " (masa parçası+vazo)";
+        }
+
+        /// <summary>Paketlerdeki prefab'lar (yoksa modeller) türe göre: pot_* → çömlek, plate* / bowl* / mug* → ilgili tür.</summary>
+        private static List<CeramicSource>[] LoadCeramicSources()
+        {
+            var lists = new List<CeramicSource>[4];
+            for (int i = 0; i < lists.Length; i++) lists[i] = new List<CeramicSource>();
+
+            AddCeramicSources(AncientPotsFolder, "t:Prefab", "/URP/", lists);
+            if (lists[(int)CeramicKind.Pot].Count == 0) AddCeramicSources(AncientPotsFolder, "t:Prefab", null, lists);
+            if (lists[(int)CeramicKind.Pot].Count == 0) AddCeramicSources(AncientPotsFolder, "t:Model", null, lists);
+
+            AddCeramicSources(MugsPackFolder, "t:Prefab", null, lists);
+            if (lists[(int)CeramicKind.Mug].Count + lists[(int)CeramicKind.Bowl].Count + lists[(int)CeramicKind.Plate].Count == 0)
+            {
+                AddCeramicSources(MugsPackFolder, "t:Model", null, lists);
+            }
+            return lists;
+        }
+
+        private static void AddCeramicSources(string folder, string filter, string pathMustContain, List<CeramicSource>[] lists)
+        {
+            if (!AssetDatabase.IsValidFolder(folder)) return;
+            var seen = new HashSet<string>();
+            foreach (string guid in AssetDatabase.FindAssets(filter, new[] { folder }))
+            {
+                string path = AssetDatabase.GUIDToAssetPath(guid);
+                if (pathMustContain != null && path.IndexOf(pathMustContain, System.StringComparison.OrdinalIgnoreCase) < 0) continue;
+                if (filter == "t:Prefab" && path.IndexOf("/HDRP/", System.StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                var go = AssetDatabase.LoadAssetAtPath<GameObject>(path);
+                if (go == null || go.GetComponentInChildren<Renderer>(true) == null) continue;
+                string n = go.name.ToLowerInvariant();
+                CeramicKind kind;
+                if (n.Contains("plate")) kind = CeramicKind.Plate;
+                else if (n.Contains("bowl")) kind = CeramicKind.Bowl;
+                else if (n.Contains("mug") || n.Contains("cup")) kind = CeramicKind.Mug;
+                else if (n.Contains("pot") || n.Contains("vase") || n.Contains("jar")) kind = CeramicKind.Pot;
+                else continue;
+                if (!seen.Add(n)) continue;   // aynı adlı prefab'ın ikinci kopyası (Built-In/URP) eklenmez
+                lists[(int)kind].Add(new CeramicSource { Prefab = go, Kind = kind });
+            }
+        }
+
+        private static bool InAvoid(Vector3 p, List<Bounds> avoid)
+        {
+            for (int i = 0; i < avoid.Count; i++)
+            {
+                Bounds b = avoid[i];
+                if (p.x >= b.min.x && p.x <= b.max.x && p.z >= b.min.z && p.z <= b.max.z && p.y >= b.min.y - 5f && p.y <= b.max.y) return true;
+            }
+            return false;
+        }
+
+        private static bool UnderAny(Transform t, List<Transform> roots)
+        {
+            for (int i = 0; i < roots.Count; i++) if (t.IsChildOf(roots[i])) return true;
+            return false;
+        }
+
+        // ---------------------------------------------------------------- Tabak / kase / kupa: masa ve sehpa üstleri
+
+        /// <summary>
+        /// Uygun masa yüzeyi: adı masa/sehpa (kitaplık, raf, tırabzan vb. değil), altındaki zeminden 35 cm–1.1 m, üstü açık
+        /// (iç raf değil) ve yüzey kotunda biten GÖRÜNÜR bir mesh'i var (görünmez/şişkin collider'a konan eşya havada kalıyordu).
+        /// </summary>
+        private static bool IsTableSurface(TopSample s)
+        {
+            if (s.Collider == null) return false;
+            Transform t = s.Collider.transform;
+            if (!NameHas(t, TableWords) || NameHas(t, TableExcludeWords)) return false;
+            if (s.Rise < TableMinRise || s.Rise > TableMaxRise || s.Headroom < TableMinHeadroom) return false;
+            if (s.Collider.GetComponentInParent<BreakableProp>() != null || s.Collider.attachedRigidbody != null) return false;
+            return HasVisibleTopAt(s.Collider, s.Point);
+        }
+
+        /// <summary>Collider'ın kendi/üst (en çok 2 kademe) objelerindeki bir renderer'ın üst yüzü bu noktada mı bitiyor?</summary>
+        private static bool HasVisibleTopAt(Collider collider, Vector3 point)
+        {
+            Transform t = collider.transform;
+            for (int depth = 0; t != null && depth < 3; depth++, t = t.parent)
+            {
+                foreach (Renderer r in t.GetComponents<Renderer>())
+                {
+                    if (!r.enabled || r is ParticleSystemRenderer) continue;
+                    Bounds b = r.bounds;
+                    if (point.x < b.min.x - 0.3f || point.x > b.max.x + 0.3f || point.z < b.min.z - 0.3f || point.z > b.max.z + 0.3f) continue;
+                    if (Mathf.Abs(b.max.y - point.y) <= 1.2f) return true;
+                }
+                if (depth == 0)
+                {
+                    // Masa modeli alt parçalardan oluşuyorsa (üst tabla ayrı mesh) collider objesinin çocuklarına da bakılır
+                    foreach (Renderer r in t.GetComponentsInChildren<Renderer>(false))
+                    {
+                        if (!r.enabled || r is ParticleSystemRenderer) continue;
+                        Bounds b = r.bounds;
+                        if (point.x < b.min.x - 0.3f || point.x > b.max.x + 0.3f || point.z < b.min.z - 0.3f || point.z > b.max.z + 0.3f) continue;
+                        if (Mathf.Abs(b.max.y - point.y) <= 1.2f) return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Masa başına bir grup: merkezde tabak (ya da kase), çevresinde 2.6–4.2 birim aralıkla kase/kupa/ikinci tabak.
+        /// Her parça aynı masa collider'ının düz kısmına oturmalı (kenardan taşmaz); masa başına en çok 4 parça.
+        /// </summary>
+        private static int PlaceTableware(List<TopSample> tops, int groupQuota, Transform root, List<CeramicSource>[] sources, System.Random rng,
+            List<Vector3> taken, HashSet<Collider> usedSurfaces, int[] counts, List<Bounds> avoid, List<Transform> excludeRoots)
+        {
+            if (sources[(int)CeramicKind.Plate].Count + sources[(int)CeramicKind.Bowl].Count + sources[(int)CeramicKind.Mug].Count == 0) return 0;
+
+            var candidates = new List<TopSample>();
+            var keys = new List<float>();
+            foreach (TopSample s in tops)
+            {
+                if (s.Collider == null || (excludeRoots != null && UnderAny(s.Collider.transform, excludeRoots))) continue;
+                if (!IsTableSurface(s) || InAvoid(s.Point, avoid)) continue;
+                candidates.Add(s);
+                // Yemek masası / sehpa önce, sonra karışık
+                keys.Add((NameHas(s.Collider.transform, KitchenDiningWords) ? 6f : 0f) + (float)rng.NextDouble() * 10f);
+            }
+            var order = new List<int>(candidates.Count);
+            for (int i = 0; i < candidates.Count; i++) order.Add(i);
+            order.Sort((a, b) => keys[b].CompareTo(keys[a]));
+
+            int groups = 0, pieces = 0;
+            foreach (int idx in order)
+            {
+                if (groups >= groupQuota) break;
+                TopSample s = candidates[idx];
+                if (usedSurfaces.Contains(s.Collider) || !FarFromAll(s.Point, taken, TableGroupSpacing)) continue;
+
+                CeramicKind first = PickKind(sources, rng.NextDouble() < 0.65 ? CeramicKind.Plate : CeramicKind.Bowl);
+                if (!TryPlaceCeramic(root, s.Point, s.Collider, first, sources, rng, counts, out _)) continue;
+                int inGroup = 1;
+
+                int want = 2 + rng.Next(TablewarePerGroupMax - 1);   // 2–4 parça
+                float baseYaw = (float)rng.NextDouble() * 360f;
+                for (int k = 0; k < 6 && inGroup < want; k++)
+                {
+                    float yaw = baseYaw + k * 67f + (float)rng.NextDouble() * 25f;
+                    float dist = 2.6f + (float)rng.NextDouble() * 1.6f;
+                    Vector3 probe = s.Point + Quaternion.Euler(0f, yaw, 0f) * Vector3.forward * dist;
+                    if (!Physics.Raycast(probe + Vector3.up * 1.5f, Vector3.down, out RaycastHit hit, 3f, ~0, QueryTriggerInteraction.Ignore)) continue;
+                    if (hit.collider != s.Collider || hit.normal.y < 0.95f || Mathf.Abs(hit.point.y - s.Point.y) > SeatTolerance) continue;
+                    CeramicKind kind = PickKind(sources, k == 0 ? CeramicKind.Mug : rng.NextDouble() < 0.5 ? CeramicKind.Mug : rng.NextDouble() < 0.5 ? CeramicKind.Bowl : CeramicKind.Plate);
+                    if (TryPlaceCeramic(root, hit.point, s.Collider, kind, sources, rng, counts, out _)) inGroup++;
+                }
+
+                usedSurfaces.Add(s.Collider);
+                taken.Add(s.Point);
+                groups++;
+                pieces += inGroup;
+            }
+            return pieces;
+        }
+
+        private static readonly string[] KitchenDiningWords = { "dining", "kitchen", "coffee", "sehpa", "yemek", "mutfak", "tea" };
+
+        /// <summary>İstenen türün kaynağı yoksa var olan bir masa türüne düşer (masa üstüne asla çömlek gelmez).</summary>
+        private static CeramicKind PickKind(List<CeramicSource>[] sources, CeramicKind wanted)
+        {
+            CeramicKind kind = wanted;
+            for (int i = 0; i < 3 && sources[(int)kind].Count == 0; i++)
+            {
+                kind = kind == CeramicKind.Plate ? CeramicKind.Bowl : kind == CeramicKind.Bowl ? CeramicKind.Mug : CeramicKind.Plate;
+            }
+            return kind;
+        }
+
+        // ---------------------------------------------------------------- Vazo / antik testi: zemin, duvar dipleri, köşeler, şömine yanları
+
+        private static List<Bounds> CollectHearthBounds(Scene scene)
+        {
+            var list = new List<Bounds>();
+            foreach (GameObject root in scene.GetRootGameObjects())
+            {
+                foreach (Renderer r in root.GetComponentsInChildren<Renderer>(false))
+                {
+                    if (r is ParticleSystemRenderer || !NameHas(r.transform, HearthWords)) continue;
+                    Bounds b = r.bounds;
+                    if (b.size.x > 60f || b.size.z > 60f) continue;   // tüm salon mesh'i değil, şöminenin kendisi
+                    list.Add(b);
+                }
+            }
+            return list;
+        }
+
+        private static float FlatDistanceToBounds(Vector3 p, Bounds b)
+        {
+            float dx = Mathf.Max(0f, Mathf.Max(b.min.x - p.x, p.x - b.max.x));
+            float dz = Mathf.Max(0f, Mathf.Max(b.min.z - p.z, p.z - b.max.z));
+            return Mathf.Sqrt(dx * dx + dz * dz);
+        }
+
+        /// <summary>
+        /// Zemin örneğinden 8 yönde (30 cm yükseklikte) en yakın dikey duvarı bulur, noktayı duvarın dibine kaydırır.
+        /// Önü (duvarın tersi) en az PotFrontClear açık olmalı: kapı aralığı ve dar geçitler elenir. Duvar boyunca iki yandan
+        /// biri de yakınsa oda köşesi (+10), şömineye yakınsa (+8), düz duvar dibi (+4).
+        /// </summary>
+        private static bool TryFindPotSpot(FloorSample f, List<Bounds> hearths, System.Random rng, out PotSpot spot)
+        {
+            spot = default;
+            Vector3 origin = f.Point + Vector3.up * 3f;
+            float best = PotWallReach;
+            Vector3 wallDir = Vector3.zero;
+            for (int i = 0; i < 8; i++)
+            {
+                Vector3 dir = Quaternion.Euler(0f, i * 45f, 0f) * Vector3.forward;
+                if (!Physics.Raycast(origin, dir, out RaycastHit h, PotWallReach, ~0, QueryTriggerInteraction.Ignore)) continue;
+                if (Mathf.Abs(h.normal.y) > 0.3f || h.collider.attachedRigidbody != null || NameHas(h.collider.transform, DoorWords)) continue;
+                if (h.distance < best)
+                {
+                    best = h.distance;
+                    wallDir = -new Vector3(h.normal.x, 0f, h.normal.z).normalized;   // duvara dik
+                }
+            }
+            if (wallDir == Vector3.zero) return false;
+
+            // Duvara dik ışınla gerçek mesafe
+            if (!Physics.Raycast(origin, wallDir, out RaycastHit perp, PotWallReach + 4f, ~0, QueryTriggerInteraction.Ignore)) return false;
+            Vector3 atWall = perp.point - wallDir * PotWallGap;   // yarıçap TryPlaceCeramic öncesi eklenir
+            atWall.y = f.Point.y;
+
+            // Önü açık mı (kapı aralığı / dar koridor eşiği değil)
+            if (Physics.Raycast(atWall + Vector3.up * 3f, -wallDir, PotFrontClear, ~0, QueryTriggerInteraction.Ignore)) return false;
+
+            Vector3 along = new Vector3(-wallDir.z, 0f, wallDir.x);
+            float score = 4f;
+            bool left = Physics.Raycast(atWall + Vector3.up * 3f, along, 9f, ~0, QueryTriggerInteraction.Ignore);
+            bool right = Physics.Raycast(atWall + Vector3.up * 3f, -along, 9f, ~0, QueryTriggerInteraction.Ignore);
+            if (left ^ right) score += 10f;            // tek yanda duvar: oda köşesi
+            else if (left) score -= 3f;                // iki yan da kapalı: niş/dar aralık (yine de olabilir)
+            for (int i = 0; i < hearths.Count; i++)
+            {
+                if (Mathf.Abs(hearths[i].min.y - f.Point.y) < 10f && FlatDistanceToBounds(atWall, hearths[i]) < 9f)
+                {
+                    score += 8f;
+                    break;
+                }
+            }
+
+            spot = new PotSpot { Point = atWall, Yaw = Mathf.Atan2(wallDir.x, wallDir.z) * Mathf.Rad2Deg, Score = score + (float)rng.NextDouble() * 5f };
+            return true;
+        }
+
+        private static int PlacePots(List<FloorSample> floors, int quota, Transform root, List<CeramicSource>[] sources, System.Random rng,
+            List<Vector3> taken, int[] counts, List<Bounds> avoid, List<Bounds> hearths, List<Transform> excludeRoots)
+        {
+            if (sources[(int)CeramicKind.Pot].Count == 0) return 0;
+
+            var spots = new List<PotSpot>();
+            foreach (FloorSample f in floors)
+            {
+                if (f.Collider == null || f.Rug) continue;
+                if (excludeRoots != null && UnderAny(f.Collider.transform, excludeRoots)) continue;
+                if (NameHas(f.Collider.transform, PotFloorExcludeWords) || InAvoid(f.Point, avoid)) continue;
+                if (TryFindPotSpot(f, hearths, rng, out PotSpot spot) && !InAvoid(spot.Point, avoid)) spots.Add(spot);
+            }
+            spots.Sort((a, b) => b.Score.CompareTo(a.Score));
+
+            int placed = 0;
+            foreach (PotSpot spot in spots)
+            {
+                if (placed >= quota) break;
+                if (!FarFromAll(spot.Point, taken, PotSpacing)) continue;
+
+                // Duvara yaslanır: TryPlaceCeramic yarıçap kadar geri çekip tam zemin kotunu ışınla bulur
+                Vector3 wallDir = Quaternion.Euler(0f, spot.Yaw, 0f) * Vector3.forward;
+                if (!TryPlaceCeramic(root, spot.Point, null, CeramicKind.Pot, sources, rng, counts, out GameObject go, wallDir)) continue;
+                taken.Add(go.transform.position);
+                placed++;
+            }
+            return placed;
+        }
+
+        // ---------------------------------------------------------------- Ortak yerleştirme ve oturma doğrulaması
+
+        /// <summary>
+        /// Paketi örnekler, ölçekler (türün maket boyu), tabanı tam yüzey kotuna oturtur. Kabul koşulları: tabanın merkezi ve
+        /// 4 kenar noktası altında yüzey (surface verilmişse yalnızca o collider) ±SeatTolerance içinde — havada boşluk ya da
+        /// kenardan taşma yok; gövde başka bir şeyle (raf, tırabzan, duvar) çakışmıyor; üstü yüksekliği kadar açık.
+        /// </summary>
+        private static bool TryPlaceCeramic(Transform root, Vector3 point, Collider surface, CeramicKind kind, List<CeramicSource>[] sources,
+            System.Random rng, int[] counts, out GameObject placedGo, Vector3 wallDir = default)
+        {
+            placedGo = null;
+            List<CeramicSource> list = sources[(int)kind];
+            if (list.Count == 0) return false;
+            CeramicSource src = list[rng.Next(list.Count)];
+
+            var go = (GameObject)PrefabUtility.InstantiatePrefab(src.Prefab, root.gameObject.scene);
+            if (go == null) return false;
+            Undo.RegisterCreatedObjectUndo(go, "Place Ceramic");
+            Transform t = go.transform;
+            t.SetParent(root, false);
+            t.SetPositionAndRotation(Vector3.zero, Quaternion.Euler(0f, (float)rng.NextDouble() * 360f, 0f));
+            t.localScale = Vector3.one;
+            // Paket collider'ları yerine tek kutu kullanılır; yer testlerini de bozmasınlar
+            foreach (Collider c in go.GetComponentsInChildren<Collider>(true)) Undo.DestroyObjectImmediate(c);
+
+            if (!TryGetRendererBounds(t, out Bounds raw) || raw.size.sqrMagnitude < 1e-8f)
+            {
+                Undo.DestroyObjectImmediate(go);
+                return false;
+            }
+            Vector2 range = CeramicSize[(int)kind];
+            float target = Mathf.Lerp(range.x, range.y, (float)rng.NextDouble());
+            float maxDim = Mathf.Max(raw.size.x, Mathf.Max(raw.size.y, raw.size.z));
+            t.localScale = Vector3.one * (target / maxDim);
+
+            // Taban = yüzey kotu (renderer alt sınırı tam noktaya; yatayda görsel merkez noktaya)
+            TryGetRendererBounds(t, out Bounds b);
+            if (wallDir != Vector3.zero)
+            {
+                // Duvar dibi: gövde yarıçapı kadar duvardan geri, zemin kotu bu noktada yeniden ölçülür
+                point -= wallDir * Mathf.Max(b.extents.x, b.extents.z);
+                if (!Physics.Raycast(point + Vector3.up * 3f, Vector3.down, out RaycastHit floor, 6f, ~0, QueryTriggerInteraction.Ignore) || floor.normal.y < 0.9f)
+                {
+                    Undo.DestroyObjectImmediate(go);
+                    return false;
+                }
+                point = floor.point;
+            }
+            t.position = new Vector3(point.x + (t.position.x - b.center.x), point.y + (t.position.y - b.min.y) + 0.005f, point.z + (t.position.z - b.center.z));
+            Physics.SyncTransforms();
+
+            if (!IsSeated(t, surface) || OverlapsScenery(t))
+            {
+                Undo.DestroyObjectImmediate(go);
+                return false;
+            }
+
+            counts[(int)kind]++;
+            go.name = "Ceramic_" + kind + "_" + counts[(int)kind];   // runtime anahtar kelimeleriyle de eşleşir (pot/plate/bowl/mug)
+            TryGetRendererBounds(t, out Bounds finalBounds);
+            ConfigureCeramic(go, kind, finalBounds);
+            Physics.SyncTransforms();   // sonraki çakışma testleri bu eşyayı görsün
+            placedGo = go;
+            return true;
+        }
+
+        /// <summary>Taban merkezi + 4 kenar noktası (ayak izinin %70'i) altında yukarı bakan yüzey tabana ±SeatTolerance mesafede.</summary>
+        private static bool IsSeated(Transform t, Collider surface)
+        {
+            if (!TryGetRendererBounds(t, out Bounds b)) return false;
+            float rx = b.extents.x * 0.7f, rz = b.extents.z * 0.7f;
+            for (int i = 0; i < 5; i++)
+            {
+                Vector3 offset = i == 0 ? Vector3.zero : i == 1 ? new Vector3(rx, 0f, 0f) : i == 2 ? new Vector3(-rx, 0f, 0f) : i == 3 ? new Vector3(0f, 0f, rz) : new Vector3(0f, 0f, -rz);
+                Vector3 from = new Vector3(b.center.x, b.min.y + 0.6f, b.center.z) + offset;
+                if (!Physics.Raycast(from, Vector3.down, out RaycastHit h, 0.6f + SeatTolerance + 0.5f, ~0, QueryTriggerInteraction.Ignore)) return false;
+                if (h.normal.y < 0.85f || Mathf.Abs(h.point.y - b.min.y) > SeatTolerance) return false;
+                if (surface != null && h.collider != surface) return false;
+                if (h.collider.GetComponentInParent<BreakableProp>() != null) return false;   // başka seramiğin üstüne değil
+            }
+            return true;
+        }
+
+        /// <summary>Gövde (tabanın biraz üstünden tepeye) sahne geometrisi ya da başka bir eşyayla çakışıyor mu? Üstü de açık olmalı.</summary>
+        private static bool OverlapsScenery(Transform t)
+        {
+            if (!TryGetRendererBounds(t, out Bounds b)) return true;
+            Vector3 half = new Vector3(b.extents.x * 0.92f, b.extents.y * 0.5f - 0.06f, b.extents.z * 0.92f);
+            if (half.y <= 0.01f) half.y = 0.01f;
+            Vector3 center = new Vector3(b.center.x, b.min.y + 0.08f + half.y, b.center.z);
+            if (Physics.CheckBox(center, half, Quaternion.identity, ~0, QueryTriggerInteraction.Ignore)) return true;
+            // Üstünde raf / tırabzan / masa altı yok (kitaplık içine ya da masanın altına sıkışma)
+            return Physics.Raycast(new Vector3(b.center.x, b.max.y + 0.05f, b.center.z), Vector3.up, Mathf.Max(3f, b.size.y), ~0, QueryTriggerInteraction.Ignore);
+        }
+
+        private const float MinBreakableBoxSize = 0.8f;   // dünya birimi: ince tabaklar ıskalanmasın / içinden geçilmesin
+
+        /// <summary>
+        /// Objenin kökünde, alt mesh'lerin yerel uzaydaki sınırlarına tam oturan katı (isTrigger = false) BoxCollider kurar
+        /// (varsa mevcut kök kutusu yeniden boyutlanır). En ince kenar dünya biriminde ≥ 0.8.
+        /// </summary>
+        private static bool FitSolidBox(GameObject go)
+        {
+            Transform t = go.transform;
+            bool any = false;
+            Bounds local = default;
+            foreach (MeshFilter mf in go.GetComponentsInChildren<MeshFilter>(false))
+            {
+                Mesh mesh = mf.sharedMesh;
+                var r = mf.GetComponent<Renderer>();
+                if (mesh == null || r == null || !r.enabled) continue;
+                Bounds mb = mesh.bounds;
+                Matrix4x4 toRoot = t.worldToLocalMatrix * mf.transform.localToWorldMatrix;
+                for (int i = 0; i < 8; i++)
+                {
+                    Vector3 corner = mb.center + Vector3.Scale(mb.extents, new Vector3((i & 1) == 0 ? -1f : 1f, (i & 2) == 0 ? -1f : 1f, (i & 4) == 0 ? -1f : 1f));
+                    Vector3 p = toRoot.MultiplyPoint3x4(corner);
+                    if (!any) { local = new Bounds(p, Vector3.zero); any = true; }
+                    else local.Encapsulate(p);
+                }
+            }
+            if (!any) return false;
+
+            var box = go.GetComponent<BoxCollider>();
+            if (box == null) box = Undo.AddComponent<BoxCollider>(go);
+            else Undo.RecordObject(box, "Fit Breakable Collider");
+            Vector3 s = t.lossyScale;
+            Vector3 min = new Vector3(MinBreakableBoxSize / Mathf.Max(1e-4f, Mathf.Abs(s.x)), MinBreakableBoxSize / Mathf.Max(1e-4f, Mathf.Abs(s.y)),
+                MinBreakableBoxSize / Mathf.Max(1e-4f, Mathf.Abs(s.z)));
+            box.isTrigger = false;
+            box.enabled = true;
+            box.center = local.center;
+            box.size = Vector3.Max(local.size, min);
+            return true;
+        }
+
+        /// <summary>
+        /// Sahnedeki TÜM BreakableProp'ları tarar (seramikler + eski sürümlerden kalanlar): görselle örtüşen, açık, katı bir
+        /// collider'ı yoksa (hiç yok / trigger / kapalı / görselden uzakta) kökte tam oturan katı BoxCollider kurar; katman
+        /// Ignore Raycast ise Default yapar. Ödül ve kırılma davranışı BreakableProp'ta (mermi, roket, uçak çarpması).
+        /// </summary>
+        private static string FixBreakableColliders(Scene scene)
+        {
+            int total = 0, fixedCount = 0;
+            foreach (GameObject root in scene.GetRootGameObjects())
+            {
+                foreach (BreakableProp prop in root.GetComponentsInChildren<BreakableProp>(true))
+                {
+                    total++;
+                    GameObject go = prop.gameObject;
+                    if (!TryGetRendererBounds(go.transform, out Bounds visual)) continue;
+                    visual.Expand(0.5f);
+
+                    bool solid = false;
+                    foreach (Collider c in go.GetComponentsInChildren<Collider>(true))
+                    {
+                        if (c.enabled && !c.isTrigger && c.gameObject.activeInHierarchy && c.bounds.Intersects(visual) &&
+                            !(c is MeshCollider mc && mc.sharedMesh == null))
+                        {
+                            solid = true;
+                            break;
+                        }
+                    }
+
+                    bool changed = false;
+                    if (!solid)
+                    {
+                        // Yanlış yerdeki/trigger kök kutusu yeniden oturtulur; alt objelerdeki bozuk collider'lar kapatılır
+                        foreach (Collider c in go.GetComponentsInChildren<Collider>(true))
+                        {
+                            if (c.gameObject == go && c is BoxCollider) continue;
+                            Undo.RecordObject(c, "Disable Broken Collider");
+                            c.enabled = false;
+                        }
+                        changed = FitSolidBox(go);
+                    }
+                    foreach (Transform t in go.GetComponentsInChildren<Transform>(true))
+                    {
+                        if (t.gameObject.layer != 2) continue;   // Ignore Raycast
+                        Undo.RecordObject(t.gameObject, "Breakable Layer");
+                        t.gameObject.layer = 0;
+                        changed = true;
+                    }
+                    if (changed) fixedCount++;
+                }
+            }
+            return total + " kırılabilir eşya tarandı, " + fixedCount + " tanesinin collider/katmanı düzeltildi";
+        }
+
+        private static void ConfigureCeramic(GameObject go, CeramicKind kind, Bounds worldBounds)
+        {
+            // Statik bayraklar / LOD kapanır: kırılınca gizlenebilsin, uzak/occlusion kırpması yapılmasın
+            foreach (Transform c in go.GetComponentsInChildren<Transform>(true))
+            {
+                GameObjectUtility.SetStaticEditorFlags(c.gameObject, (StaticEditorFlags)0);
+            }
+            foreach (LODGroup lod in go.GetComponentsInChildren<LODGroup>(true)) lod.enabled = false;
+            foreach (Renderer r in go.GetComponentsInChildren<Renderer>(true))
+            {
+                r.shadowCastingMode = ShadowCastingMode.Off;
+                r.allowOcclusionWhenDynamic = false;
+            }
+
+            // Eski sürüm kutuyu yüzeye taşınmadan ÖNCEKİ sınırlardan kuruyordu (collider görselden uzakta kalıyordu);
+            // artık son konumdaki mesh'lerden yerel uzayda tam oturan katı kutu kurulur.
+            FitSolidBox(go);
+
+            var prop = Undo.AddComponent<BreakableProp>(go);
+            var so = new SerializedObject(prop);
+            SetFloat(so, "_health", CeramicHealth[(int)kind]);
+            SetColor(so, "_shardColor", CeramicShardColor[(int)kind]);
+            SetBool(so, "_preplaced", true);
+            so.ApplyModifiedPropertiesWithoutUndo();
+        }
+
+        // ================================================================ Hikaye görev birimleri (MissionUnits)
+
+        private const string MissionUnitsName = "MissionUnits";
+        private const float HqScale = 0.45f;
+        private const float AaScale = 0.4f;
+        private const float DestroyerScale = 0.4f;
+        private const float GunboatScale = 0.3f;
+        private const float BossScale = 1.6f;
+        private const int HqCount = 3;
+        private const int SquadSize = 3;
+        private const int AaCount = 3;
+        private static readonly string[] TubWords = { "bathtub", "tub", "küvet", "kuvet", "bath" };
+
+        /// <summary>
+        /// "Airfix/2. Savaş Sahnesini Güncelle" adımı: MissionUnits kökünü silip yeniden kurar. Birim adları görev önekini taşır;
+        /// MissionManager bu önekle gruplar ve Hikaye modunda yalnızca aktif görevin birimlerini açar:
+        ///  M1 Çalışma odası: 3 kolay devriye uçağı (odanın kendi uçağıyla birlikte 4).
+        ///  M2 Alt kat salonu: 3 karargah noktası (kum torbalı sığınak, makineli tüfek yuvası, bayrak) ve her birinin çevresinde
+        ///     3 kişilik piyade mangası; 2 orta zorlukta avcı (konağın mevcut tank / asker / uçaklarına ek).
+        ///  M3 Banyo: küvete su + yüzen, ateş eden Destroyer ve Gunboat; lavabo/dolap üstlerinde 3 uçaksavar kulesi; 2 avcı.
+        ///  M4 Üst kat: Boss uçak (1.6× boy, 600 can, çift makineli tüfek salvo) + 5 seçkin avcı.
+        /// </summary>
+        private static string BuildStoryUnits(Scene scene)
+        {
+            GameObject old = FindSceneRoot(scene, MissionUnitsName);
+            if (old != null) Undo.DestroyObjectImmediate(old);
+            GameObject mansionGo = FindSceneRoot(scene, MansionRootName);
+            GameObject wingsGo = FindSceneRoot(scene, WingsRootName);
+            AircraftController player = null;
+            foreach (GameObject go in scene.GetRootGameObjects())
+            {
+                player = go.GetComponentInChildren<AircraftController>(true);
+                if (player != null) break;
+            }
+            if (mansionGo == null || player == null) return MansionRootName + " / oyuncu uçağı yok — önce sahneyi kurun";
+            Physics.SyncTransforms();
+
+            var root = new GameObject(MissionUnitsName);
+            Undo.RegisterCreatedObjectUndo(root, "Create Mission Units");
+            Transform units = root.transform;
+            Materials m = CreateMaterials();
+            var taken = new List<Vector3> { player.transform.position };
+            var report = new System.Text.StringBuilder();
+
+            AircraftPalette elite = m.EnemyPlane;
+            elite.Body = Mat("Plane_EliteGrey", new Color(0.24f, 0.26f, 0.29f), 0.45f);
+            elite.Accent = Mat("Plane_EliteYellow", new Color(0.95f, 0.75f, 0.1f), 0.45f);
+            AircraftPalette boss = m.EnemyPlane;
+            boss.Body = Mat("Plane_BossCrimson", new Color(0.42f, 0.04f, 0.04f), 0.55f);
+            boss.Wing = Mat("Plane_BossWing", new Color(0.1f, 0.1f, 0.11f), 0.5f);
+            boss.Accent = Mat("Plane_BossGold", new Color(0.9f, 0.7f, 0.2f), 0.7f);
+
+            // ---- M1: çalışma odası
+            Transform library = wingsGo != null ? wingsGo.transform.Find(LibraryWing) : null;
+            if (library != null && TryGetCoreBounds(library, out Bounds libCore))
+            {
+                Survey ls = Survey.Run(libCore).Within(library);
+                List<EnemyFighterAI> easy = PlaceStoryFighters(m, ls, units, "M1_Fighter_", 3, player, taken, 30f);
+                foreach (EnemyFighterAI ai in easy) TuneFighter(ai, 35f, 9f, 12.5f, 50f, 2.5f, 2.8f, 1.2f, 6f, 55f, 150);
+                report.Append("M1 çalışma odası: ").Append(easy.Count).Append(" kolay devriye uçağı");
+            }
+            else report.Append("M1: ").Append(LibraryWing).Append(" yok");
+
+            // ---- Konak: alt kat / üst kat zeminleri
+            TryGetCoreBounds(mansionGo.transform, out Bounds mansionCore);
+            Survey ms = Survey.Run(mansionCore).Within(mansionGo.transform);
+            float groundY = float.MaxValue;
+            foreach (FloorSample f in ms.Floors) groundY = Mathf.Min(groundY, f.Point.y);
+            var lower = new Survey();
+            var upper = new Survey();
+            foreach (FloorSample f in ms.Floors) (f.Point.y < groundY + UpperFloorRise ? lower : upper).Floors.Add(f);
+
+            // ---- M2: alt kat salonu
+            int hqs = 0, squad = 0;
+            var ranked = new List<FloorSample>(lower.Floors);
+            ranked.Sort((a, b) => (b.GroundOpen + (b.LivingRoom ? 20f : 0f)).CompareTo(a.GroundOpen + (a.LivingRoom ? 20f : 0f)));
+            float[] hqSpacing = { 60f, 35f, 18f };
+            for (int pass = 0; pass < hqSpacing.Length && hqs < HqCount; pass++)
+            {
+                foreach (FloorSample s in ranked)
+                {
+                    if (hqs >= HqCount) break;
+                    if (s.GroundOpen < 10f || !FarFromAll(s.Point, taken, hqSpacing[pass])) continue;
+                    if (Physics.CheckSphere(s.Point + Vector3.up * 2.4f, 2.6f, ~0, QueryTriggerInteraction.Ignore)) continue;
+
+                    hqs++;
+                    float yaw = YawTowards(s.Point, mansionCore.center);
+                    CreateHeadquarters(m, units, "M2_HQ_" + hqs, s.Point, yaw, player);
+                    taken.Add(s.Point);
+                    Physics.SyncTransforms();
+                    squad += BuildSquad(m, units, "M2_HQ" + hqs + "_Soldier_", s.Point, yaw, player);
+                }
+            }
+            List<EnemyFighterAI> medium = PlaceStoryFighters(m, lower, units, "M2_Fighter_", 2, player, taken, 55f);
+            foreach (EnemyFighterAI ai in medium) TuneFighter(ai, 60f, 10.5f, 16f, 65f, 4f, 1.8f, 2f, 3f, 70f, 200);
+            report.Append("\n    M2 salon: ").Append(hqs).Append(" karargah, ").Append(squad).Append(" piyade (manga), ")
+                  .Append(medium.Count).Append(" avcı (+ konağın mevcut tank/asker/uçakları)");
+
+            // ---- M3: banyo
+            Transform bathroom = wingsGo != null ? wingsGo.transform.Find(BathroomWing) : null;
+            if (bathroom != null && TryGetCoreBounds(bathroom, out Bounds bathCore))
+            {
+                Survey bs = Survey.Run(bathCore).Within(bathroom);
+                string ships = BuildBathFleet(m, units, bathroom, bs, player, out Bounds tub);
+                int aa = BuildAaTurrets(m, units, bs, tub, player, taken);
+                List<EnemyFighterAI> bathFighters = PlaceStoryFighters(m, bs, units, "M3_Fighter_", 2, player, taken, 35f);
+                foreach (EnemyFighterAI ai in bathFighters) TuneFighter(ai, 70f, 11f, 17f, 70f, 4.5f, 1.6f, 2f, 2.5f, 85f, 250);
+                report.Append("\n    M3 banyo: ").Append(ships).Append(", ").Append(aa).Append(" uçaksavar kulesi, ").Append(bathFighters.Count).Append(" avcı");
+            }
+            else report.Append("\n    M3: ").Append(BathroomWing).Append(" yok");
+
+            // ---- M4: üst kat (yoksa tüm konak hava sahası)
+            Survey finalSurvey = upper.Floors.Count > 0 ? upper : ms;
+            List<EnemyFighterAI> bossList = PlaceStoryFighters(m, finalSurvey, units, "M4_Boss_", 1, player, taken, 70f, boss);
+            foreach (EnemyFighterAI ai in bossList)
+            {
+                ai.gameObject.name = "M4_Boss";
+                ai.transform.localScale = Vector3.one * BossScale;
+                TuneFighter(ai, 600f, 10f, 17f, 55f, 7f, 1.0f, 3f, 1.5f, 160f, 2000);
+                var so = new SerializedObject(ai);
+                SetBool(so, "_salvoFire", true);
+                SetFloat(so, "_burstTime", 1.4f);
+                SetInt(so, "_bulletPoolSize", 48);
+                SetFloat(so, "_bodyRadius", 1.3f * BossScale);
+                SetFloat(so, "_avoidRadius", 1.6f * BossScale);
+                SetFloat(so, "_respawnDelay", 30f);
+                SetColor(so, "_debrisColor", new Color(0.35f, 0.05f, 0.04f));
+                so.ApplyModifiedPropertiesWithoutUndo();
+            }
+            List<EnemyFighterAI> elites = PlaceStoryFighters(m, finalSurvey, units, "M4_Elite_", 5, player, taken, 60f, elite);
+            foreach (EnemyFighterAI ai in elites) TuneFighter(ai, 95f, 12f, 19.5f, 80f, 5.5f, 1.0f, 2.4f, 1.5f, 130f, 350);
+            report.Append("\n    M4 ").Append(upper.Floors.Count > 0 ? "üst kat" : "(üst kat zemini bulunamadı → konak hava sahası)").Append(": ")
+                  .Append(bossList.Count > 0 ? "BOSS + " : "BOSS YERLEŞTİRİLEMEDİ + ").Append(elites.Count).Append(" seçkin avcı");
+
+            return report.ToString();
+        }
+
+        /// <summary>En geniş uçuş boşluklarına (birbirinden ve öncekilerden uzak) count uçak; devriye kutusu boşluk kadar.</summary>
+        private static List<EnemyFighterAI> PlaceStoryFighters(Materials m, Survey survey, Transform parent, string prefix, int count, AircraftController player,
+            List<Vector3> taken, float maxPatrol, AircraftPalette? palette = null)
+        {
+            var result = new List<EnemyFighterAI>();
+            var ranked = new List<FloorSample>(survey.Floors);
+            ranked.Sort((a, b) => b.AirOpen.CompareTo(a.AirOpen));
+            float[] spacing = { 40f, 22f, 10f, 5f };
+            for (int pass = 0; pass < spacing.Length && result.Count < count; pass++)
+            {
+                foreach (FloorSample s in ranked)
+                {
+                    if (result.Count >= count) break;
+                    if (s.Headroom < 20f || !FarFromAll(s.Point, taken, spacing[pass])) continue;
+                    Vector3 pos = s.Point + Vector3.up * Mathf.Min(s.Headroom * 0.55f, 18f);
+                    if (Physics.CheckSphere(pos, 3f, ~0, QueryTriggerInteraction.Ignore)) continue;
+
+                    float horizontal = Mathf.Clamp(s.AirOpen * 0.8f, 8f, maxPatrol);
+                    Vector3 center = s.Point + Vector3.up * (s.Headroom * 0.5f);
+                    Vector3 extents = new Vector3(horizontal, Mathf.Max(2f, s.Headroom * 0.5f - 6f), horizontal);
+                    result.Add(CreateEnemyPlane(m, parent, prefix + (result.Count + 1), pos, s.AirYaw, center, extents, player, palette));
+                    taken.Add(s.Point);
+                    Physics.SyncTransforms();
+                }
+            }
+            return result;
+        }
+
+        /// <summary>Zorluk: can, devriye/saldırı hızı, dönüş, atış hızı, seri arası, mermi hasarı, nişan hatası, algılama, skor.</summary>
+        private static void TuneFighter(EnemyFighterAI ai, float health, float patrol, float attack, float turn, float fireRate, float burstPause,
+            float damage, float inaccuracy, float detect, int score)
+        {
+            var so = new SerializedObject(ai);
+            SetFloat(so, "_maxHealth", health);
+            SetFloat(so, "_patrolSpeed", patrol);
+            SetFloat(so, "_attackSpeed", attack);
+            SetFloat(so, "_turnRate", turn);
+            SetFloat(so, "_fireRate", fireRate);
+            SetFloat(so, "_burstPause", burstPause);
+            SetFloat(so, "_bulletDamage", damage);
+            SetFloat(so, "_aimInaccuracy", inaccuracy);
+            SetFloat(so, "_detectRange", detect);
+            SetFloat(so, "_loseRange", detect * 1.5f);
+            SetInt(so, "_killScore", score);
+            so.ApplyModifiedPropertiesWithoutUndo();
+        }
+
+        /// <summary>Taret/namlu/namlu ağzı + EnemyUnitBase can, skor, enkaz ve silah ayarları (karargah, gemi, uçaksavar ortak).</summary>
+        private static SerializedObject ConfigureGunUnit(ToyTankAI ai, Materials m, AircraftController player, Transform turret, Transform barrel, Transform muzzle,
+            float health, int score, Color debris, int debrisCount, float explosion, float range, float bulletSpeed, float damage, float spread)
+        {
+            var so = new SerializedObject(ai);
+            SetObject(so, "_player", player);
+            SetObject(so, "_turret", turret);
+            SetObject(so, "_barrel", barrel);
+            SetObject(so, "_muzzle", muzzle);
+            SetObject(so, "_tracerMaterial", m.EnemyTracer);
+            SetFloat(so, "_maxHealth", health);
+            SetInt(so, "_scoreValue", score);
+            SetColor(so, "_debrisColor", debris);
+            SetInt(so, "_debrisCount", debrisCount);
+            SetFloat(so, "_explosionScale", explosion);
+            SetFloat(so, "_respawnDelay", 15f);
+            SetFloat(so, "_fireRange", range);
+            SetFloat(so, "_bulletSpeed", bulletSpeed);
+            SetFloat(so, "_bulletDamage", damage);
+            SetFloat(so, "_spreadAngle", spread);
+            return so;
+        }
+
+        private static GameObject CreateUnitRoot(Transform parent, string name, Vector3 position, float yaw, float scale, Vector3 colliderCenter, Vector3 colliderSize)
+        {
+            var go = new GameObject(name);
+            go.transform.SetParent(parent, false);
+            go.transform.SetPositionAndRotation(position, Quaternion.Euler(0f, yaw, 0f));
+            go.transform.localScale = Vector3.one * scale;
+            var rb = go.AddComponent<Rigidbody>();
+            rb.isKinematic = true;
+            rb.useGravity = false;
+            var box = go.AddComponent<BoxCollider>();
+            box.center = colliderCenter;
+            box.size = colliderSize;
+            return go;
+        }
+
+        /// <summary>Minyatür karargah: kum torbası çemberi, sığınak, bayrak, anten ve dönen makineli tüfek yuvası (sabit ToyTankAI).</summary>
+        private static void CreateHeadquarters(Materials m, Transform parent, string name, Vector3 position, float yaw, AircraftController player)
+        {
+            GameObject hq = CreateUnitRoot(parent, name, position, yaw, HqScale, new Vector3(0f, 2f, 0f), new Vector3(10f, 4f, 10f));
+            Transform t = hq.transform;
+            Material sand = Mat("Unit_Sandbag", new Color(0.72f, 0.64f, 0.46f), 0.15f);
+            Material dark = Mat("Villa_Dark", new Color(0.12f, 0.12f, 0.12f), 0.3f);
+            Material wood = Mat("Unit_FlagPole", new Color(0.45f, 0.3f, 0.16f), 0.3f);
+            Material flag = Mat("Unit_FlagRed", new Color(0.75f, 0.1f, 0.08f), 0.3f);
+
+            for (int i = 0; i < 14; i++)
+            {
+                float a = i * Mathf.PI * 2f / 14f;
+                if (Mathf.Abs(Mathf.DeltaAngle(a * Mathf.Rad2Deg, 0f)) < 14f) continue;   // ön tarafta giriş boşluğu
+                var p = new Vector3(Mathf.Sin(a) * 4.4f, 0f, Mathf.Cos(a) * 4.4f);
+                float ry = a * Mathf.Rad2Deg + 90f;
+                Part(t, PrimitiveType.Cube, "Sandbag_" + i, p + Vector3.up * 0.45f, new Vector3(0f, ry, 0f), new Vector3(2.1f, 0.9f, 1.1f), sand);
+                Part(t, PrimitiveType.Cube, "SandbagTop_" + i, p + Vector3.up * 1.3f, new Vector3(0f, ry + 8f, 0f), new Vector3(1.9f, 0.8f, 1f), sand);
+            }
+            Part(t, PrimitiveType.Cube, "Bunker", new Vector3(0f, 1.4f, -1f), Vector3.zero, new Vector3(5f, 2.8f, 4f), m.TankOlive);
+            Part(t, PrimitiveType.Cube, "BunkerRoof", new Vector3(0f, 2.95f, -1f), Vector3.zero, new Vector3(5.6f, 0.3f, 4.6f), dark);
+            Part(t, PrimitiveType.Cube, "BunkerSlit", new Vector3(0f, 2.1f, 1.02f), Vector3.zero, new Vector3(3.2f, 0.35f, 0.05f), dark);
+            Part(t, PrimitiveType.Cylinder, "FlagPole", new Vector3(3.4f, 3.5f, -3.4f), Vector3.zero, new Vector3(0.15f, 3.5f, 0.15f), wood);
+            Part(t, PrimitiveType.Cube, "Flag", new Vector3(4.2f, 6.3f, -3.4f), Vector3.zero, new Vector3(1.6f, 1f, 0.06f), flag);
+            Part(t, PrimitiveType.Cylinder, "Antenna", new Vector3(-2.1f, 4.4f, -2.4f), Vector3.zero, new Vector3(0.06f, 1.5f, 0.06f), dark);
+
+            Transform turret = Empty(t, "Turret", new Vector3(0f, 3.1f, 0.2f));
+            Part(turret, PrimitiveType.Cylinder, "TurretBase", new Vector3(0f, 0.15f, 0f), Vector3.zero, new Vector3(1.6f, 0.15f, 1.6f), dark);
+            Part(turret, PrimitiveType.Cube, "Shield", new Vector3(0f, 0.9f, 0.7f), Vector3.zero, new Vector3(2.2f, 1.2f, 0.2f), m.TankOlive);
+            Transform barrel = Empty(turret, "Barrel", new Vector3(0f, 0.9f, 0.4f));
+            Part(barrel, PrimitiveType.Cylinder, "Gun", new Vector3(0f, 0f, 1.3f), new Vector3(90f, 0f, 0f), new Vector3(0.22f, 1.3f, 0.22f), dark);
+            Transform muzzle = Empty(barrel, "Muzzle", new Vector3(0f, 0f, 2.7f));
+
+            var ai = hq.AddComponent<ToyTankAI>();
+            SerializedObject so = ConfigureGunUnit(ai, m, player, turret, barrel, muzzle, 140f, 300, GetMaterialColor(sand), 14, 0.8f, 65f, 95f, 2f, 2.5f);
+            SetFloat(so, "_moveSpeed", 0f);
+            SetFloat(so, "_turretTurnRate", 120f);
+            SetFloat(so, "_barrelTurnRate", 90f);
+            SetFloat(so, "_maxBarrelPitch", 70f);
+            SetFloat(so, "_aimTolerance", 5f);
+            SetFloat(so, "_fireInterval", 1.1f);
+            SetInt(so, "_burstCount", 3);
+            SetFloat(so, "_burstInterval", 0.14f);
+            SetFloat(so, "_tracerLength", 1.2f);
+            SetFloat(so, "_tracerWidth", 0.1f);
+            so.ApplyModifiedPropertiesWithoutUndo();
+        }
+
+        /// <summary>Karargahın çevresine (giriş tarafı hariç) zemini doğrulanmış SquadSize asker; dışarı bakarlar.</summary>
+        private static int BuildSquad(Materials m, Transform parent, string prefix, Vector3 hqPoint, float hqYaw, AircraftController player)
+        {
+            int placed = 0;
+            for (int i = 0; i < 8 && placed < SquadSize; i++)
+            {
+                float yaw = hqYaw + 45f + i * 45f;
+                Vector3 dir = Quaternion.Euler(0f, yaw, 0f) * Vector3.forward;
+                Vector3 probe = hqPoint + dir * 4.6f + Vector3.up * 5f;
+                if (!Physics.Raycast(probe, Vector3.down, out RaycastHit hit, 8f, ~0, QueryTriggerInteraction.Ignore)) continue;
+                if (Mathf.Abs(hit.point.y - hqPoint.y) > 1f || hit.normal.y < 0.85f) continue;
+                if (Physics.CheckSphere(hit.point + Vector3.up * 1.2f, 0.6f, ~0, QueryTriggerInteraction.Ignore)) continue;
+                placed++;
+                CreateSoldier(m, parent, prefix + placed, hit.point, yaw, player);
+                Physics.SyncTransforms();
+            }
+            return placed;
+        }
+
+        /// <summary>
+        /// Banyodaki küveti (ad: bathtub/tub/küvet, ≈ 1–3.2 m boy, 0.25–1.4 m yükseklik) bulur, içini suyla doldurur ve suya
+        /// Destroyer + Gunboat koyar. Küvet yoksa banyo zemininin en açık yerinde sığ bir su birikintisi kullanılır.
+        /// </summary>
+        private static string BuildBathFleet(Materials m, Transform parent, Transform bathroom, Survey bs, AircraftController player, out Bounds tub)
+        {
+            bool found = TryFindTub(bathroom, out tub);
+            float waterY;
+            if (found)
+            {
+                float bottom = tub.min.y + tub.size.y * 0.15f;
+                foreach (RaycastHit h in Physics.RaycastAll(new Vector3(tub.center.x, tub.max.y + 1f, tub.center.z), Vector3.down, tub.size.y + 2f, ~0, QueryTriggerInteraction.Ignore))
+                {
+                    if (h.point.y < tub.max.y - 0.5f && h.point.y > tub.min.y - 0.5f && h.normal.y > 0.7f) bottom = Mathf.Max(bottom, h.point.y);
+                }
+                waterY = bottom + (tub.max.y - bottom) * 0.6f;
+            }
+            else
+            {
+                FloorSample best = default;
+                float bestOpen = -1f;
+                foreach (FloorSample f in bs.Floors)
+                {
+                    if (f.GroundOpen > bestOpen) { bestOpen = f.GroundOpen; best = f; }
+                }
+                if (bestOpen < 0f) return "küvet ve açık zemin bulunamadı — gemi yok";
+                float r = Mathf.Clamp(bestOpen * 0.6f, 6f, 12f);
+                tub = new Bounds(best.Point + Vector3.up * 0.2f, new Vector3(r * 2f, 0.4f, r * 2f));
+                waterY = best.Point.y + 0.15f;
+            }
+
+            Material waterMat = GetOrCreateMaterial(MaterialFolder, "Fx_BathWater", new Color(0.32f, 0.55f, 0.68f), LitShader, 0.95f);
+            Transform water = Empty(parent, "M3_BathWater", Vector3.zero);
+            water.position = new Vector3(tub.center.x, waterY, tub.center.z);
+            Part(water, PrimitiveType.Cube, "Water", Vector3.zero, Vector3.zero, new Vector3(tub.size.x * 0.86f, 0.05f, tub.size.z * 0.86f), waterMat, false);
+
+            bool alongX = tub.size.x >= tub.size.z;
+            Vector3 axis = alongX ? Vector3.right : Vector3.forward;
+            float length = alongX ? tub.size.x : tub.size.z;
+            float yaw = alongX ? 90f : 0f;
+            Vector3 center = new Vector3(tub.center.x, waterY, tub.center.z);
+            var extents = new Vector2(Mathf.Max(0.8f, tub.extents.x * 0.5f), Mathf.Max(0.8f, tub.extents.z * 0.5f));
+
+            CreateWarship(m, parent, "M3_Destroyer", center - axis * (length * 0.2f), yaw, DestroyerScale, true, center, extents, player);
+            CreateWarship(m, parent, "M3_Gunboat", center + axis * (length * 0.22f), yaw + 180f, GunboatScale, false, center, extents, player);
+            return (found ? "küvet suyla dolduruldu" : "küvet bulunamadı → zeminde su birikintisi") + " + Destroyer + Gunboat";
+        }
+
+        private static bool TryFindTub(Transform bathroom, out Bounds tub)
+        {
+            tub = default;
+            float bestArea = 0f;
+            foreach (Renderer r in bathroom.GetComponentsInChildren<Renderer>(false))
+            {
+                if (!r.enabled || !IsTubName(r.transform, bathroom)) continue;
+                Bounds b = r.bounds;
+                float longSide = Mathf.Max(b.size.x, b.size.z), shortSide = Mathf.Min(b.size.x, b.size.z);
+                if (longSide < 10f || longSide > 32f || shortSide < 4f || shortSide > 16f || b.size.y < 2.5f || b.size.y > 14f) continue;
+                if (longSide * shortSide <= bestArea) continue;
+                bestArea = longSide * shortSide;
+                tub = b;
+            }
+            return bestArea > 0f;
+        }
+
+        /// <summary>Objenin ya da ebeveyninin adında küvet kelimesi ("bathroom" hariç; odanın kökü sayılmaz).</summary>
+        private static bool IsTubName(Transform t, Transform bathroom)
+        {
+            for (int depth = 0; t != null && t != bathroom && depth < 2; depth++, t = t.parent)
+            {
+                string n = t.name.ToLowerInvariant().Replace("bathroom", "");
+                for (int i = 0; i < TubWords.Length; i++)
+                {
+                    if (n.Contains(TubWords[i])) return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>Minyatür savaş gemisi (yüzen ToyTankAI): gövde, pruva, köprü, baca, direk, döner top kulesi; ölünce batar.</summary>
+        private static void CreateWarship(Materials m, Transform parent, string name, Vector3 waterPoint, float yaw, float scale, bool destroyer,
+            Vector3 patrolCenter, Vector2 patrolExtents, AircraftController player)
+        {
+            Vector3 position = waterPoint + Vector3.down * (0.55f * scale);   // gövdenin yarısı su altında
+            GameObject ship = CreateUnitRoot(parent, name, position, yaw, scale, new Vector3(0f, 1.4f, 0f), new Vector3(2.6f, 2.8f, destroyer ? 11.2f : 8.4f));
+            Transform t = ship.transform;
+            Material grey = Mat("Unit_ShipGrey", new Color(0.46f, 0.5f, 0.54f), 0.5f);
+            Material light = Mat("Unit_ShipLight", new Color(0.68f, 0.7f, 0.72f), 0.5f);
+            Material deck = Mat("Unit_ShipDeck", new Color(0.5f, 0.38f, 0.25f), 0.3f);
+            Material dark = Mat("Villa_Dark", new Color(0.12f, 0.12f, 0.12f), 0.3f);
+            float len = destroyer ? 10f : 7.4f;
+
+            Part(t, PrimitiveType.Cube, "Hull", new Vector3(0f, 0.5f, 0f), Vector3.zero, new Vector3(2.4f, 1.2f, len), grey);
+            Part(t, PrimitiveType.Cube, "Bow", new Vector3(0f, 0.6f, len * 0.5f), new Vector3(0f, 45f, 0f), new Vector3(1.7f, 1.1f, 1.7f), grey);
+            Part(t, PrimitiveType.Cube, "Deck", new Vector3(0f, 1.15f, 0f), Vector3.zero, new Vector3(2.2f, 0.1f, len), deck);
+            Part(t, PrimitiveType.Cube, "Superstructure", new Vector3(0f, 1.9f, -0.5f), Vector3.zero, new Vector3(1.6f, 1.4f, destroyer ? 2.6f : 2f), light);
+            Part(t, PrimitiveType.Cube, "Bridge", new Vector3(0f, 2.9f, 0.1f), Vector3.zero, new Vector3(1.2f, 0.7f, 1.1f), light);
+            Part(t, PrimitiveType.Cylinder, "Funnel", new Vector3(0f, 2.7f, -1.9f), Vector3.zero, new Vector3(0.8f, 0.9f, 0.8f), dark);
+            Part(t, PrimitiveType.Cylinder, "Mast", new Vector3(0f, 4f, 0.2f), Vector3.zero, new Vector3(0.12f, 1.4f, 0.12f), dark);
+            if (destroyer)
+            {
+                Part(t, PrimitiveType.Cylinder, "AftTurret", new Vector3(0f, 1.45f, -3.8f), Vector3.zero, new Vector3(1.3f, 0.25f, 1.3f), grey);
+                Part(t, PrimitiveType.Cylinder, "AftGun", new Vector3(0f, 1.6f, -4.9f), new Vector3(90f, 0f, 0f), new Vector3(0.2f, 0.8f, 0.2f), dark);
+            }
+
+            Transform turret = Empty(t, "Turret", new Vector3(0f, 1.25f, len * 0.3f));
+            Part(turret, PrimitiveType.Cylinder, "TurretBody", new Vector3(0f, 0.25f, 0f), Vector3.zero, new Vector3(1.4f, 0.25f, 1.4f), grey);
+            Transform barrel = Empty(turret, "Barrel", new Vector3(0f, 0.45f, 0.4f));
+            Part(barrel, PrimitiveType.Cylinder, "Gun", new Vector3(0f, 0f, 1f), new Vector3(90f, 0f, 0f), new Vector3(0.22f, 1f, 0.22f), dark);
+            Transform muzzle = Empty(barrel, "Muzzle", new Vector3(0f, 0f, 2.1f));
+
+            var ai = ship.AddComponent<ToyTankAI>();
+            SerializedObject so = ConfigureGunUnit(ai, m, player, turret, barrel, muzzle, destroyer ? 160f : 100f, destroyer ? 400 : 250,
+                GetMaterialColor(grey), 12, destroyer ? 0.7f : 0.5f, 80f, 90f, 2.5f, 2.5f);
+            SetFloat(so, "_moveSpeed", destroyer ? 2.2f : 3f);
+            SetFloat(so, "_hullTurnRate", 35f);
+            SetVector3(so, "_patrolCenter", patrolCenter);
+            SetVector2(so, "_patrolExtents", patrolExtents);
+            SetFloat(so, "_waypointReachDistance", 1.2f);
+            SetFloat(so, "_obstacleCheckDistance", 1.5f);
+            SetFloat(so, "_turretTurnRate", 70f);
+            SetFloat(so, "_barrelTurnRate", 50f);
+            SetFloat(so, "_maxBarrelPitch", 65f);
+            SetFloat(so, "_aimTolerance", 5f);
+            SetFloat(so, "_fireInterval", destroyer ? 1.8f : 1.2f);
+            SetInt(so, "_burstCount", destroyer ? 2 : 3);
+            SetFloat(so, "_burstInterval", 0.15f);
+            SetFloat(so, "_bobAmplitude", 0.12f);
+            SetFloat(so, "_bobSpeed", 1.8f);
+            SetFloat(so, "_sinkSpeed", 1.2f);
+            SetFloat(so, "_turretLaunchSpeed", 6f);
+            so.ApplyModifiedPropertiesWithoutUndo();
+        }
+
+        /// <summary>Lavabo / dolap / raf üstlerine (adlandırılmış, 0.6–1.2 m öncelikli; küvet hariç) AaCount uçaksavar; yetmezse zemine.</summary>
+        private static int BuildAaTurrets(Materials m, Transform parent, Survey bs, Bounds tub, AircraftController player, List<Vector3> taken)
+        {
+            Bounds tubZone = tub;
+            tubZone.Expand(new Vector3(4f, 20f, 4f));
+            var tops = new List<TopSample>(bs.Tops);
+            tops.Sort((a, b) => SoldierScore(b).CompareTo(SoldierScore(a)));
+            var used = new HashSet<Collider>();
+            var spots = new List<Vector3>();
+            float[] spacing = { 20f, 10f, 5f };
+            for (int pass = 0; pass < spacing.Length && spots.Count < AaCount; pass++)
+            {
+                foreach (TopSample s in tops)
+                {
+                    if (spots.Count >= AaCount) break;
+                    if (used.Contains(s.Collider) || tubZone.Contains(s.Point) || !FarFromAll(s.Point, spots, spacing[pass])) continue;
+                    if (Physics.CheckSphere(s.Point + Vector3.up * 1.4f, 1f, ~0, QueryTriggerInteraction.Ignore)) continue;
+                    used.Add(s.Collider);
+                    spots.Add(s.Point);
+                }
+            }
+            if (spots.Count < AaCount)
+            {
+                foreach (FloorSample f in bs.Floors)
+                {
+                    if (spots.Count >= AaCount) break;
+                    if (f.GroundOpen < 4f || tubZone.Contains(f.Point) || !FarFromAll(f.Point, spots, 8f)) continue;
+                    if (Physics.CheckSphere(f.Point + Vector3.up * 1.4f, 1f, ~0, QueryTriggerInteraction.Ignore)) continue;
+                    spots.Add(f.Point);
+                }
+            }
+            for (int i = 0; i < spots.Count; i++)
+            {
+                CreateAaTurret(m, parent, "M3_AA_" + (i + 1), spots[i], YawTowards(spots[i], tub.center), player);
+                taken.Add(spots[i]);
+            }
+            Physics.SyncTransforms();
+            return spots.Count;
+        }
+
+        /// <summary>Çift namlulu uçaksavar kulesi (sabit ToyTankAI): gökyüzüne dik açıyla seri izli mermi atar.</summary>
+        private static void CreateAaTurret(Materials m, Transform parent, string name, Vector3 position, float yaw, AircraftController player)
+        {
+            GameObject aa = CreateUnitRoot(parent, name, position, yaw, AaScale, new Vector3(0f, 1.6f, 0f), new Vector3(3.4f, 3.2f, 3.4f));
+            Transform t = aa.transform;
+            Material dark = Mat("Villa_Dark", new Color(0.12f, 0.12f, 0.12f), 0.3f);
+            Part(t, PrimitiveType.Cylinder, "Base", new Vector3(0f, 0.3f, 0f), Vector3.zero, new Vector3(3.2f, 0.3f, 3.2f), dark);
+            Part(t, PrimitiveType.Cylinder, "Pedestal", new Vector3(0f, 1f, 0f), Vector3.zero, new Vector3(1.2f, 0.7f, 1.2f), m.TankOlive);
+
+            Transform turret = Empty(t, "Turret", new Vector3(0f, 1.7f, 0f));
+            Part(turret, PrimitiveType.Cube, "Cradle", new Vector3(0f, 0.5f, 0f), Vector3.zero, new Vector3(2.2f, 1f, 1.6f), m.TankOlive);
+            Part(turret, PrimitiveType.Cube, "Shield", new Vector3(0f, 0.9f, 0.95f), Vector3.zero, new Vector3(2.6f, 1.1f, 0.12f), m.TankOlive);
+            Transform barrel = Empty(turret, "Barrel", new Vector3(0f, 0.75f, 0.2f));
+            Part(barrel, PrimitiveType.Cylinder, "GunL", new Vector3(-0.4f, 0f, 1.4f), new Vector3(90f, 0f, 0f), new Vector3(0.18f, 1.4f, 0.18f), dark);
+            Part(barrel, PrimitiveType.Cylinder, "GunR", new Vector3(0.4f, 0f, 1.4f), new Vector3(90f, 0f, 0f), new Vector3(0.18f, 1.4f, 0.18f), dark);
+            Part(barrel, PrimitiveType.Cylinder, "Magazine", new Vector3(0f, 0.25f, 0.2f), Vector3.zero, new Vector3(0.6f, 0.3f, 0.6f), dark);
+            Transform muzzle = Empty(barrel, "Muzzle", new Vector3(0f, 0f, 2.9f));
+
+            var ai = aa.AddComponent<ToyTankAI>();
+            SerializedObject so = ConfigureGunUnit(ai, m, player, turret, barrel, muzzle, 70f, 220, GetMaterialColor(m.TankOlive), 10, 0.45f, 95f, 125f, 1.5f, 2f);
+            SetFloat(so, "_moveSpeed", 0f);
+            SetFloat(so, "_turretTurnRate", 140f);
+            SetFloat(so, "_barrelTurnRate", 110f);
+            SetFloat(so, "_minBarrelPitch", 0f);
+            SetFloat(so, "_maxBarrelPitch", 88f);
+            SetFloat(so, "_aimTolerance", 6f);
+            SetFloat(so, "_fireInterval", 1.3f);
+            SetInt(so, "_burstCount", 5);
+            SetFloat(so, "_burstInterval", 0.09f);
+            SetFloat(so, "_aimError", 3f);
+            SetInt(so, "_bulletPoolSize", 16);
+            SetFloat(so, "_tracerLength", 2f);
+            SetFloat(so, "_tracerWidth", 0.12f);
+            so.ApplyModifiedPropertiesWithoutUndo();
+        }
+
+        /// <summary>
+        /// Wing_Library perdeleri (adında curtain/perde/drape geçen objeler): bağlı LODGroup'lar kapatılır, ilk dolu LOD seviyesi
+        /// görünür bırakılır, alt LOD kopyaları gizlenir (üst üste çizilmesin); occlusion işaretleri ve dinamik occlusion kaldırılır —
+        /// perdeler mesafeden bağımsız her zaman çizilir.
+        /// </summary>
+        private static string ForceLibraryCurtainsVisible(Scene scene)
+        {
+            GameObject wingsGo = FindSceneRoot(scene, WingsRootName);
+            Transform library = wingsGo != null ? wingsGo.transform.Find(LibraryWing) : null;
+            if (library == null) return LibraryWing + " yok — atlandı";
+
+            var curtainRenderers = new HashSet<Renderer>();
+            foreach (Transform t in library.GetComponentsInChildren<Transform>(true))
+            {
+                if (!ContainsAny(t.name.ToLowerInvariant(), CurtainWords)) continue;
+                foreach (Renderer r in t.GetComponentsInChildren<Renderer>(true)) curtainRenderers.Add(r);
+            }
+            if (curtainRenderers.Count == 0) return "çalışma odasında perde objesi bulunamadı";
+
+            int groups = 0, lowerHidden = 0, shown = 0, occlusion = 0;
+            var hiddenLower = new HashSet<Renderer>();
+            foreach (LODGroup g in library.GetComponentsInChildren<LODGroup>(true))
+            {
+                LOD[] lods = g.GetLODs();
+                bool isCurtain = ContainsAny(g.name.ToLowerInvariant(), CurtainWords);
+                for (int i = 0; i < lods.Length && !isCurtain; i++)
+                {
+                    foreach (Renderer r in lods[i].renderers)
+                    {
+                        if (r != null && curtainRenderers.Contains(r)) { isCurtain = true; break; }
+                    }
+                }
+                if (!isCurtain) continue;
+
+                int keepLevel = -1;
+                for (int i = 0; i < lods.Length && keepLevel < 0; i++)
+                {
+                    foreach (Renderer r in lods[i].renderers)
+                    {
+                        if (r != null) { keepLevel = i; break; }
+                    }
+                }
+                if (keepLevel >= 0)
+                {
+                    var keep = new HashSet<Renderer>();
+                    foreach (Renderer r in lods[keepLevel].renderers)
+                    {
+                        if (r != null) keep.Add(r);
+                    }
+                    for (int i = keepLevel + 1; i < lods.Length; i++)
+                    {
+                        foreach (Renderer r in lods[i].renderers)
+                        {
+                            if (r == null || keep.Contains(r)) continue;
+                            hiddenLower.Add(r);
+                            if (!r.enabled) continue;
+                            Undo.RecordObject(r, "Hide Curtain Lower LOD");
+                            r.enabled = false;
+                            lowerHidden++;
+                        }
+                    }
+                    foreach (Renderer r in keep) curtainRenderers.Add(r);
+                }
+
+                if (!g.enabled) continue;
+                Undo.RecordObject(g, "Disable Curtain LODGroup");
+                g.enabled = false;
+                groups++;
+            }
+
+            const StaticEditorFlags occlusionFlags = StaticEditorFlags.OccludeeStatic | StaticEditorFlags.OccluderStatic;
+            foreach (Renderer r in curtainRenderers)
+            {
+                if (r == null || hiddenLower.Contains(r)) continue;
+                if (!r.enabled)
+                {
+                    Undo.RecordObject(r, "Show Curtain");
+                    r.enabled = true;
+                    shown++;
+                }
+                if (r.allowOcclusionWhenDynamic)
+                {
+                    Undo.RecordObject(r, "Curtain Dynamic Occlusion");
+                    r.allowOcclusionWhenDynamic = false;
+                }
+                if (r is SkinnedMeshRenderer skinned && !skinned.updateWhenOffscreen)
+                {
+                    Undo.RecordObject(skinned, "Curtain Skinned Bounds");
+                    skinned.updateWhenOffscreen = true;
+                }
+                StaticEditorFlags f = GameObjectUtility.GetStaticEditorFlags(r.gameObject);
+                if ((f & occlusionFlags) == 0) continue;
+                Undo.RecordObject(r.gameObject, "Curtain Occlusion Static");
+                GameObjectUtility.SetStaticEditorFlags(r.gameObject, f & ~occlusionFlags);
+                occlusion++;
+            }
+            return curtainRenderers.Count + " perde Renderer'ı; kapatılan LODGroup " + groups + ", gizlenen alt LOD " + lowerHidden +
+                   ", açılan Renderer " + shown + ", occlusion işareti kaldırılan " + occlusion;
+        }
+
+        // ================================================================ Hiyerarşi tabanlı düzeltmeler: çalışma odası duvarı, banyo kapısı, üst kat alt plakası
+
+        private const string LibraryGapPanelsName = "Wing_Library_GapPanels";   // önceki (ışın taramalı) sürümün panelleri: silinir
+        private const string FloorSealsName = "Airfix_FloorSeals";             // önceki (ışın taramalı) sürümün dolguları: silinir
+        private const string SubfloorName = "Airfix_UpperSubfloor";
+        private const float WallZoneMargin = 30f;      // oda sınırından 3 m içindeki duvarlar "sınırda" sayılır
+        private const float WallMaxThickness = 8f;     // duvar/panel: yatayda en ince ekseni ≤ 0.8 m
+        private const float WallMinHeight = 10f;       // ve en az 1 m yüksek
+        private const float SubfloorMargin = 2f;       // alt plaka, zemin objesinin kenarlarından 20 cm taşar (birleşim yarıkları)
+        private static readonly string[] HierarchyWallWords = { "wall", "panel", "room", "library", "duvar", "wainscot", "partition", "plank", "boards" };
+        private static readonly string[] HierarchyWallExcludeWords = { "exitseal", "door", "gate", "window", "frame", "kapı", "kapi" };
+        private static readonly string[] BathDoorWords = { "door", "gate", "frame", "kapı", "kapi" };
+        private static readonly string[] BathFrameWords = { "frame", "casing", "jamb", "architrave", "trim", "lintel", "molding", "moulding" };
+        private static readonly string[] FloorObjectWords = { "upperfloor", "secondfloor", "upper_floor", "second_floor", "floor", "zemin", "parquet", "floorboard" };
+        private static readonly string[] FloorObjectExcludeWords = { "ceiling", "rug", "carpet", "skirting", "lamp", "tavan", "halı" };
+        private static readonly string[] StairObjectWords = { "stair", "step", "merdiven", "banister" };
+
+        /// <summary>
+        /// Çalışma odası siyah boşluğu (hiyerarşiden): Wing_Library altındaki pasif objeler raporlanır; sonra TÜM sahnede (birim kökleri
+        /// ve ExitSeal hariç) adı duvar/panel/room/library içeren, pasif (activeSelf == false), duvar biçimli (ince, ≥ 1 m yüksek) ve
+        /// çalışma odası sınırına 3 m'den yakın objeler etkinleştirilir. Önceki adımların " [AirfixHidden]" işaretiyle gizlediği aynı bölgedeki
+        /// paneller de geri açılır. Bağlantı geçişini kesen objelere dokunulmaz (geçiş kapanmasın).
+        /// </summary>
+        private static string RepairLibraryWalls(Scene scene)
+        {
+            GameObject wingsGo = FindSceneRoot(scene, WingsRootName);
+            Transform library = wingsGo != null ? wingsGo.transform.Find(LibraryWing) : null;
+            if (library == null) return LibraryWing + " yok — atlandı";
+
+            Transform oldPanels = library.Find(LibraryGapPanelsName);
+            if (oldPanels != null) Undo.DestroyObjectImmediate(oldPanels.gameObject);
+            if (!TryGetCoreBounds(library, out Bounds core)) return "oda sınırı ölçülemedi — atlandı";
+
+            // Wing_Library altındaki pasif objeler (rapor)
+            var inactiveInLibrary = new List<string>();
+            foreach (Transform t in library.GetComponentsInChildren<Transform>(true))
+            {
+                if (t != library && !t.gameObject.activeSelf) inactiveInLibrary.Add(t.name);
+            }
+
+            Bounds zone = core;
+            zone.Expand(new Vector3(WallZoneMargin * 2f, 10f, WallZoneMargin * 2f));
+            bool hasPassage = TryGetEntrance(library, wingsGo.transform.Find(LibraryWing + "_ExitSeal"), out Entrance e);
+            Bounds passage = default;
+            if (hasPassage)
+            {
+                int axis = e.AlongX ? 0 : 2, tan = e.AlongX ? 2 : 0;
+                Vector3 c = Vector3.zero, s = Vector3.zero;
+                c[axis] = e.WingFace;
+                s[axis] = 20f;
+                c[tan] = e.Pass;
+                s[tan] = Mathf.Max(1f, e.HalfWidth * 1.8f);
+                c.y = (e.Floor + e.Top) * 0.5f;
+                s.y = Mathf.Max(1f, e.Top - e.Floor - 2f);
+                passage = new Bounds(c, s);
+            }
+
+            var activated = new List<string>();
+            var restored = new List<string>();
+            int blockedByPassage = 0;
+            foreach (GameObject root in scene.GetRootGameObjects())
+            {
+                if (IsGameplayRoot(root.name)) continue;
+                foreach (Transform t in root.GetComponentsInChildren<Transform>(true))
+                {
+                    string n = t.name.ToLowerInvariant();
+                    bool hiddenPanel = t.name.EndsWith(HiddenPanelSuffix, System.StringComparison.Ordinal);
+                    if (!hiddenPanel && (t.gameObject.activeSelf || !ContainsAny(n, HierarchyWallWords))) continue;
+                    if (ContainsAny(n, HierarchyWallExcludeWords) && !hiddenPanel) continue;
+                    if (!TryGetAnyMeshBounds(t, out Bounds b) || !zone.Intersects(b)) continue;
+                    if (!hiddenPanel && (Mathf.Min(b.size.x, b.size.z) > WallMaxThickness || b.size.y < WallMinHeight)) continue;
+                    if (hasPassage && passage.Intersects(b))
+                    {
+                        blockedByPassage++;
+                        continue;
+                    }
+
+                    if (hiddenPanel)
+                    {
+                        foreach (Renderer r in t.GetComponentsInChildren<Renderer>(true))
+                        {
+                            Undo.RecordObject(r, "Restore Library Wall");
+                            r.enabled = true;
+                        }
+                        foreach (Collider col in t.GetComponentsInChildren<Collider>(true))
+                        {
+                            Undo.RecordObject(col, "Restore Library Wall");
+                            col.enabled = true;
+                        }
+                        Undo.RecordObject(t.gameObject, "Restore Library Wall");
+                        t.name = t.name.Substring(0, t.name.Length - HiddenPanelSuffix.Length);
+                        restored.Add(t.name);
+                    }
+                    if (!t.gameObject.activeSelf)
+                    {
+                        Undo.RecordObject(t.gameObject, "Activate Library Wall");
+                        t.gameObject.SetActive(true);
+                        activated.Add(root.name + "/" + t.name);
+                    }
+                }
+            }
+            Physics.SyncTransforms();
+
+            var sb = new System.Text.StringBuilder();
+            sb.Append("Wing_Library altında pasif obje: ").Append(inactiveInLibrary.Count);
+            AppendNames(sb, inactiveInLibrary, 15);
+            sb.Append("; sınırda etkinleştirilen duvar/panel: ").Append(activated.Count);
+            AppendNames(sb, activated, 12);
+            sb.Append("; geri açılan gizli panel: ").Append(restored.Count);
+            AppendNames(sb, restored, 8);
+            if (blockedByPassage > 0) sb.Append("; bağlantı geçişini kapatacağı için açılmayan: ").Append(blockedByPassage);
+            if (!hasPassage) sb.Append(" (UYARI: giriş okunamadı — geçiş koruması yok)");
+            return sb.ToString();
+        }
+
+        private static bool IsGameplayRoot(string rootName)
+        {
+            return rootName == PlayerName || rootName == EnemiesName || rootName == GroundUnitsName || rootName == WingUnitsName ||
+                   rootName == MissionUnitsName || rootName == CeramicsRootName || rootName == SwitchesRootName ||
+                   rootName == SubfloorName || rootName == FloorSealsName;
+        }
+
+        private static void AppendNames(System.Text.StringBuilder sb, List<string> names, int max)
+        {
+            for (int i = 0; i < names.Count && i < max; i++) sb.Append(i == 0 ? " (" : ", ").Append(names[i]);
+            if (names.Count > 0) sb.Append(names.Count > max ? ", …)" : ")");
+        }
+
+        /// <summary>
+        /// Banyo girişi (hiyerarşiden): konak ve Wing_Bathroom altında adı Door / Gate / Frame içeren objeler listelenir. Kasalar
+        /// (frame/casing/jamb …) yerinde kalır; geçiş kesitini kesen kapı / kanat mesh'leri kaldırılır (prefab içindeyse pasif yapılır,
+        /// değilse silinir). Ardından geçişi kesen görünmez collider'lar kapatılır — banyo tamamen açık geçiş olur.
+        /// </summary>
+        private static string RemoveBathroomEntranceDoor(Scene scene)
+        {
+            if (!TryGetBathroomThreshold(scene, out BathroomThreshold th, out string info)) return info;
+            int axis = th.AlongX ? 0 : 2, tan = th.AlongX ? 2 : 0;
+            Vector3 c = th.Center, s = Vector3.zero;
+            s[axis] = ThresholdRadius * 2f;
+            s[tan] = Mathf.Max(1f, (th.HalfWidth - 0.3f) * 2f);
+            c.y = (th.Floor + 1f + th.Top - 0.5f) * 0.5f;
+            s.y = Mathf.Max(1f, th.Top - th.Floor - 1.5f);
+            var passage = new Bounds(c, s);
+
+            GameObject mansionGo = FindSceneRoot(scene, MansionRootName);
+            GameObject wingsGo = FindSceneRoot(scene, WingsRootName);
+            var searchRoots = new List<Transform>();
+            if (mansionGo != null) searchRoots.Add(mansionGo.transform);
+            if (wingsGo != null)
+            {
+                Transform bath = wingsGo.transform.Find(BathroomWing);
+                if (bath != null) searchRoots.Add(bath);
+            }
+
+            var found = new List<string>();
+            var removed = new List<string>();
+            var accepted = new HashSet<Transform>();
+            foreach (Transform root in searchRoots)
+            {
+                foreach (Transform t in root.GetComponentsInChildren<Transform>(false))
+                {
+                    if (t == null) continue;   // önceki adımda silinen kapının alt objesi
+                    string n = t.name.ToLowerInvariant();
+                    if (!ContainsAny(n, BathDoorWords) || HasAcceptedAncestor(t, accepted)) continue;
+                    if (!TryGetMeshBounds(t, out Bounds b) || !passage.Intersects(b)) continue;
+                    found.Add(t.name);
+                    if (ContainsAny(n, BathFrameWords)) continue;              // kasa geçişi kapatmaz
+                    if (Mathf.Max(b.size.x, b.size.z) > th.HalfWidth * 2f + 15f) continue;   // duvar boyutunda parça değil
+                    accepted.Add(t);
+                    removed.Add(t.name);
+                    if (PrefabUtility.IsPartOfPrefabInstance(t.gameObject) && !PrefabUtility.IsOutermostPrefabInstanceRoot(t.gameObject))
+                    {
+                        Undo.RecordObject(t.gameObject, "Hide Bathroom Door");
+                        t.gameObject.SetActive(false);
+                    }
+                    else
+                    {
+                        Undo.DestroyObjectImmediate(t.gameObject);
+                    }
+                }
+            }
+            Physics.SyncTransforms();
+            string blockers = DisableBathroomThresholdBlockers(scene, th);
+
+            var sb = new System.Text.StringBuilder(info);
+            sb.Append("; girişteki Door/Gate/Frame objeleri: ").Append(found.Count);
+            AppendNames(sb, found, 10);
+            sb.Append("; kaldırılan kapı/kanat: ").Append(removed.Count);
+            AppendNames(sb, removed, 10);
+            sb.Append("; ").Append(blockers);
+            return sb.ToString();
+        }
+
+        /// <summary>
+        /// 2. kat alt plakası (hiyerarşiden): konak altında adı UpperFloor / SecondFloor / Floor / Zemin içeren, yatay (≤ 0.6 m kalın,
+        /// ≥ 4 m²) zemin objelerinden alt kattan ≥ 1.5 m yukarıdakiler seçilir (alan ağırlıklı en kalabalık kot = 2. kat). Her birinin hemen
+        /// altına, kenarlarından 20 cm taşan, zemin yüzeyinin 3 mm altında kalan ve zeminin kendi ahşap materyalini kullanan alt plaka konur;
+        /// duvar/merdiven birleşimlerindeki yarıklar kapanır. Merdiven objelerinin (stair/step/merdiven) alanı plakadan kesilir —
+        /// merdiven boşluğu açık kalır. Airfix_UpperSubfloor altında; tekrar çalıştırmak silip yeniden kurar.
+        /// </summary>
+        private static string BuildUpperSubfloor(Scene scene)
+        {
+            GameObject oldSeals = FindSceneRoot(scene, FloorSealsName);
+            if (oldSeals != null) Undo.DestroyObjectImmediate(oldSeals);
+            GameObject oldSub = FindSceneRoot(scene, SubfloorName);
+            if (oldSub != null) Undo.DestroyObjectImmediate(oldSub);
+            GameObject mansionGo = FindSceneRoot(scene, MansionRootName);
+            if (mansionGo == null) return MansionRootName + " yok — atlandı";
+
+            var floors = new List<Renderer>();
+            var stairs = new List<Bounds>();
+            float groundY = float.MaxValue;
+            foreach (Renderer r in mansionGo.GetComponentsInChildren<Renderer>(false))
+            {
+                if (!r.enabled || !(r is MeshRenderer)) continue;
+                string n = r.name.ToLowerInvariant();
+                string parent = r.transform.parent != null ? r.transform.parent.name.ToLowerInvariant() : "";
+                Bounds b = r.bounds;
+                if (ContainsAny(n, StairObjectWords) || ContainsAny(parent, StairObjectWords))
+                {
+                    stairs.Add(b);
+                    continue;
+                }
+                if (!(ContainsAny(n, FloorObjectWords) || ContainsAny(parent, FloorObjectWords)) || ContainsAny(n, FloorObjectExcludeWords)) continue;
+                if (b.size.y > 6f || b.size.x * b.size.z < 400f) continue;
+                floors.Add(r);
+                groundY = Mathf.Min(groundY, b.max.y);
+            }
+            if (floors.Count == 0) return "konakta zemin adlı obje bulunamadı — atlandı";
+
+            // 2. kat kotu: alan ağırlıklı en kalabalık üst yüzey kotu
+            var weights = new Dictionary<int, float>();
+            foreach (Renderer r in floors)
+            {
+                Bounds b = r.bounds;
+                if (b.max.y < groundY + UpperFloorRise) continue;
+                int key = Mathf.RoundToInt(b.max.y);
+                weights.TryGetValue(key, out float w);
+                weights[key] = w + b.size.x * b.size.z;
+            }
+            if (weights.Count == 0) return "2. kat zemin objesi bulunamadı (tüm zeminler alt katta) — atlandı";
+            int level = 0;
+            float bestWeight = -1f;
+            foreach (KeyValuePair<int, float> kv in weights)
+            {
+                if (kv.Value > bestWeight) { bestWeight = kv.Value; level = kv.Key; }
+            }
+
+            var root = new GameObject(SubfloorName);
+            Undo.RegisterCreatedObjectUndo(root, "Create Upper Subfloor");
+            var used = new List<string>();
+            var pieces = new List<Rect>();
+            int plates = 0, stairCuts = 0;
+            for (int f = 0; f < floors.Count; f++)
+            {
+                Renderer r = floors[f];
+                Bounds b = r.bounds;
+                if (Mathf.Abs(b.max.y - level) > 3f) continue;
+                used.Add(r.name);
+
+                float top = b.max.y - 0.03f - (f % 4) * 0.004f;   // çakışan plakalar titremesin
+                float bottom = b.size.y > 0.3f ? Mathf.Max(b.min.y, top - 3f) : top - 0.3f;
+                pieces.Clear();
+                pieces.Add(Rect.MinMaxRect(b.min.x - SubfloorMargin, b.min.z - SubfloorMargin, b.max.x + SubfloorMargin, b.max.z + SubfloorMargin));
+                foreach (Bounds sb in stairs)
+                {
+                    if (sb.max.y < top - 2f || sb.min.y > top + 2f) continue;   // bu kata ulaşmayan merdiven
+                    var cut = Rect.MinMaxRect(sb.min.x, sb.min.z, sb.max.x, sb.max.z);
+                    if (SubtractRect(pieces, cut)) stairCuts++;
+                }
+
+                Material mat = r.sharedMaterial != null ? r.sharedMaterial : Mat("Airfix_ThresholdWood", new Color(0.16f, 0.09f, 0.05f), 0.35f);
+                foreach (Rect p in pieces)
+                {
+                    if (p.width < 0.5f || p.height < 0.5f) continue;
+                    BoxMinMax(root.transform, "Subfloor_" + r.name + "_" + plates, new Vector3(p.xMin, bottom, p.yMin), new Vector3(p.xMax, top, p.yMax), mat, false);
+                    plates++;
+                }
+            }
+            Physics.SyncTransforms();
+
+            var sbOut = new System.Text.StringBuilder();
+            sbOut.Append("2. kat kotu ").Append((level / ToyScale).ToString("0.00")).Append(" m; zemin objesi ").Append(used.Count);
+            AppendNames(sbOut, used, 10);
+            sbOut.Append(" → ").Append(plates).Append(" alt plaka (kenarlardan 20 cm taşar, zemin materyali)");
+            sbOut.Append("; merdiven alanı kesilen: ").Append(stairCuts).Append(" (merdiven objesi: ").Append(stairs.Count).Append(")");
+            return sbOut.ToString();
+        }
+
+        /// <summary>Dikdörtgen listesinden cut alanını çıkarır (her parça en fazla 4 parçaya bölünür). Bir kesim olduysa true.</summary>
+        private static bool SubtractRect(List<Rect> pieces, Rect cut)
+        {
+            bool any = false;
+            for (int i = pieces.Count - 1; i >= 0; i--)
+            {
+                Rect p = pieces[i];
+                if (!p.Overlaps(cut)) continue;
+                any = true;
+                pieces.RemoveAt(i);
+                float x0 = Mathf.Max(p.xMin, cut.xMin), x1 = Mathf.Min(p.xMax, cut.xMax);
+                if (cut.yMin > p.yMin) pieces.Add(Rect.MinMaxRect(p.xMin, p.yMin, p.xMax, cut.yMin));   // alt şerit
+                if (cut.yMax < p.yMax) pieces.Add(Rect.MinMaxRect(p.xMin, cut.yMax, p.xMax, p.yMax));   // üst şerit
+                float y0 = Mathf.Max(p.yMin, cut.yMin), y1 = Mathf.Min(p.yMax, cut.yMax);
+                if (cut.xMin > p.xMin) pieces.Add(Rect.MinMaxRect(p.xMin, y0, x0, y1));                   // sol
+                if (cut.xMax < p.xMax) pieces.Add(Rect.MinMaxRect(x1, y0, p.xMax, y1));                   // sağ
+            }
+            return any;
+        }
+
+        /// <summary>Pasif objeler için de çalışır: MeshFilter mesh sınırlarını dünya uzayına çevirip birleştirir.</summary>
+        private static bool TryGetAnyMeshBounds(Transform root, out Bounds bounds)
+        {
+            bounds = default;
+            bool any = false;
+            foreach (MeshFilter mf in root.GetComponentsInChildren<MeshFilter>(true))
+            {
+                if (mf.sharedMesh == null) continue;
+                Bounds lb = mf.sharedMesh.bounds;
+                Matrix4x4 m = mf.transform.localToWorldMatrix;
+                for (int i = 0; i < 8; i++)
+                {
+                    Vector3 corner = new Vector3((i & 1) == 0 ? lb.min.x : lb.max.x, (i & 2) == 0 ? lb.min.y : lb.max.y, (i & 4) == 0 ? lb.min.z : lb.max.z);
+                    Vector3 w = m.MultiplyPoint3x4(corner);
+                    if (!any)
+                    {
+                        bounds = new Bounds(w, Vector3.zero);
+                        any = true;
+                    }
+                    else bounds.Encapsulate(w);
+                }
+            }
+            return any;
         }
     }
 }

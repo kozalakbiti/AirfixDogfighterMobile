@@ -110,6 +110,14 @@ namespace AirfixDogfighter.AI
         [SerializeField] private float _avoidRadius = 1.6f;
         [SerializeField] private float _avoidTurnMultiplier = 1.8f;
         [SerializeField] private LayerMask _obstacleMask = ~0;
+        [Tooltip("Duvar koruması: gövde yarıçapı (m). Kinematik uçak bu küreyle her adımda süpürülür, duvarın içine asla girmez.")]
+        [SerializeField] private float _bodyRadius = 1.3f;
+        [Tooltip("Duvara bu mesafeden fazla yaklaşmaz (m).")]
+        [SerializeField] private float _wallSkin = 0.4f;
+        [Tooltip("Duvara değince yapılan kaçış manevrasının süresi (sn).")]
+        [SerializeField] private float _wallEscapeTime = 1.1f;
+        [Tooltip("Kaçış manevrasında dönüş hızı çarpanı.")]
+        [SerializeField] private float _wallEscapeTurnMultiplier = 2.6f;
 
         [Header("Makineli Tüfek")]
         [SerializeField] private Transform[] _muzzles;
@@ -126,6 +134,8 @@ namespace AirfixDogfighter.AI
         [Tooltip("Her seri için ortak nişan hatası (derece): manevra yapan oyuncu seriden kaçabilir.")]
         [SerializeField] private float _aimInaccuracy = 3f;
         [SerializeField] private int _bulletPoolSize = 24;
+        [Tooltip("Açıkken her atışta tüm namlular birlikte ateşler (Boss: çift makineli tüfek); kapalıyken sırayla.")]
+        [SerializeField] private bool _salvoFire;
         [SerializeField] private float _tracerLength = 1.8f;
         [SerializeField] private float _tracerWidth = 0.1f;
         [SerializeField] private Material _tracerMaterial;
@@ -184,6 +194,8 @@ namespace AirfixDogfighter.AI
         private float _breakOffTimer;
         private Vector3 _breakOffDir;
         private float _playerDistance = float.MaxValue;
+        private float _escapeTimer;
+        private Vector3 _escapeDir;
 
         private float _health;
         private float _respawnTimer;
@@ -224,6 +236,7 @@ namespace AirfixDogfighter.AI
             _renderers = GetComponentsInChildren<Renderer>(true);
             _colliders = GetComponentsInChildren<Collider>(true);
             _flashBlock = new MaterialPropertyBlock();
+            PreventCulling();
 
             _spawnPosition = _transform.position;
             _spawnRotation = _transform.rotation;
@@ -238,6 +251,18 @@ namespace AirfixDogfighter.AI
             _smoke = BuildSmoke();
 
             PickWaypoint();
+        }
+
+        /// <summary>
+        /// Uçak hiçbir mesafede/açıda kendiliğinden kaybolmasın: varsa LODGroup'lar LOD0'a kilitlenir (son seviyenin culling
+        /// eşiği devre dışı) ve Renderer'lar dinamik occlusion culling'den çıkarılır (konak 10× ölçeklendiği için eski
+        /// occlusion verisi hareketli uçağı duvar arkasında sanıp gizleyebiliyordu). Yalnızca Awake'te bir kez.
+        /// </summary>
+        private void PreventCulling()
+        {
+            LODGroup[] lodGroups = GetComponentsInChildren<LODGroup>(true);
+            for (int i = 0; i < lodGroups.Length; i++) lodGroups[i].ForceLOD(0);
+            for (int i = 0; i < _renderers.Length; i++) _renderers[i].allowOcclusionWhenDynamic = false;
         }
 
         private void OnEnable()
@@ -420,9 +445,17 @@ namespace AirfixDogfighter.AI
             desired = ApplyBounds(position, desired);
 
             bool avoiding = AvoidObstacles(position, ref desired);
+            bool escaping = _escapeTimer > 0f;
+            if (escaping)
+            {
+                // Duvar kaçışı: hedef/takip geçici olarak bırakılır, yüzeyden uzağa keskin dönüş
+                _escapeTimer -= dt;
+                desired = _escapeDir;
+            }
             desired = ClampClimb(desired);
 
-            float turnRate = _turnRate * (avoiding ? _avoidTurnMultiplier : (_breakingOff ? _breakOffTurnMultiplier : 1f));
+            float turnRate = _turnRate * (escaping ? _wallEscapeTurnMultiplier
+                : avoiding ? _avoidTurnMultiplier : (_breakingOff ? _breakOffTurnMultiplier : 1f));
             Vector3 newForward = ClampClimb(Vector3.RotateTowards(_forward, desired, turnRate * Mathf.Deg2Rad * dt, 0f));
 
             // Yatış: yatay dönüş hızına orantılı (sağa dönüş = sağa yatış = -Z).
@@ -439,9 +472,73 @@ namespace AirfixDogfighter.AI
             }
             _speed = Mathf.MoveTowards(_speed, targetSpeed, _acceleration * dt);
 
+            // Duvar koruması: kinematik gövde fizikten itilmez, bu yüzden adım gövde küresiyle süpürülür; duvara değecekse
+            // yüzeyde durur ve kaçış manevrası başlar (içinden geçip oda dışına çıkma / "kaybolma" yok).
+            float stepLength = _speed * dt;
+            if (TrySweep(position, _forward, stepLength + _wallSkin, out RaycastHit wall, out bool overlapping))
+            {
+                stepLength = Mathf.Max(0f, wall.distance - _wallSkin);
+                StartWallEscape(position, wall.normal);
+            }
+            else if (overlapping && _escapeTimer <= 0f)
+            {
+                // Zaten temas halinde (doğma anı / başka gövde): hareketi kesmeden geldiği yöne dön
+                StartWallEscape(position, -_forward);
+            }
+
             Quaternion rotation = Quaternion.LookRotation(_forward, Vector3.up) * Quaternion.Euler(0f, 0f, _bank);
             _rb.MoveRotation(rotation);
-            _rb.MovePosition(position + _forward * (_speed * dt));
+            _rb.MovePosition(position + _forward * stepLength);
+        }
+
+        /// <summary>
+        /// Gövde küresini ileri süpürür (allocation yok); kendisi ve oyuncu hariç en yakın engeli döndürür. Başlangıçta zaten
+        /// temas eden collider'lar (distance 0, normal tanımsız) engel sayılmaz — yalnızca overlapping bayrağıyla bildirilir,
+        /// böylece temastan çıkış hareketi kilitlenmez.
+        /// </summary>
+        private bool TrySweep(Vector3 origin, Vector3 direction, float distance, out RaycastHit closestHit, out bool overlapping)
+        {
+            int count = Physics.SphereCastNonAlloc(origin, _bodyRadius, direction, RaycastHits, distance, _obstacleMask, QueryTriggerInteraction.Ignore);
+            closestHit = default;
+            overlapping = false;
+            float closest = float.MaxValue;
+            bool found = false;
+            for (int i = 0; i < count; i++)
+            {
+                RaycastHit hit = RaycastHits[i];
+                Rigidbody body = hit.collider.attachedRigidbody;
+                if (body == _rb || (body != null && body == _playerRb)) continue;
+                if (hit.distance <= 0f)
+                {
+                    overlapping = true;
+                    continue;
+                }
+                if (hit.distance < closest)
+                {
+                    closest = hit.distance;
+                    closestHit = hit;
+                    found = true;
+                }
+            }
+            return found;
+        }
+
+        /// <summary>
+        /// Kaçış: burun yüzeyden yansıtılıp normal yönüne (ve biraz yukarı) çevrilir; _wallEscapeTime boyunca takip yerine bu yön
+        /// izlenir. Kopma ve seri kesilir.
+        /// </summary>
+        private void StartWallEscape(Vector3 position, Vector3 normal)
+        {
+            Vector3 escape = Vector3.Reflect(_forward, normal) + normal * 0.8f + Vector3.up * 0.15f;
+            if (Flatten(escape).sqrMagnitude < 0.01f) escape = (_patrolCenter - position) + normal;   // dikey yüzey: oda merkezine
+            _escapeDir = ClampClimb(escape.normalized);
+            _escapeTimer = _wallEscapeTime;
+            _breakingOff = false;
+            _burstActive = false;
+            if (_state == State.Patrol) PickWaypoint();
+
+            // Aynı adımda yüzeyden belirgin şekilde uzaklaşmaya başla (bir sonraki süpürme yine duvara takılmasın)
+            _forward = ClampClimb(Vector3.RotateTowards(_forward, _escapeDir, 35f * Mathf.Deg2Rad, 0f));
         }
 
         private bool AvoidObstacles(Vector3 position, ref Vector3 desired)
@@ -576,6 +673,7 @@ namespace AirfixDogfighter.AI
         {
             _state = State.Patrol;
             _breakingOff = false;
+            _escapeTimer = 0f;
             _playerDistance = float.MaxValue;
             _health = _maxHealth;
             _forward = _spawnRotation * Vector3.forward;
@@ -699,10 +797,22 @@ namespace AirfixDogfighter.AI
 
         private void FireBullet(Vector3 aimDirection)
         {
-            if (_activeBullets >= _bullets.Length) return;
+            if (_salvoFire)
+            {
+                // Boss: tüm namlulardan aynı anda (çift makineli tüfek)
+                int count = _muzzles.Length;
+                for (int i = 0; i < count; i++) FireFromMuzzle(_muzzles[i], aimDirection);
+                return;
+            }
 
             Transform muzzle = _muzzles[_muzzleIndex];
             _muzzleIndex = (_muzzleIndex + 1) % _muzzles.Length;
+            FireFromMuzzle(muzzle, aimDirection);
+        }
+
+        private void FireFromMuzzle(Transform muzzle, Vector3 aimDirection)
+        {
+            if (_activeBullets >= _bullets.Length) return;
 
             Vector2 spread = Random.insideUnitCircle * _spreadAngle + _burstAimOffset;
             Vector3 direction = Quaternion.AngleAxis(spread.x, _transform.up) * Quaternion.AngleAxis(spread.y, _transform.right) * aimDirection;

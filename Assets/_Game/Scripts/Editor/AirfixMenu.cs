@@ -16,7 +16,8 @@ namespace AirfixDogfighter.EditorTools
     /// <summary>
     /// Sade Airfix menüsü (3 komut):
     ///  1. Ana Menü Sahnesini Kur      → MainMenuWorkbench.unity'yi sıfırdan üretir (maketçi çalışma masası).
-    ///  2. Savaş Sahnesini Güncelle    → perde collider'ları kapanır, çalışma odası kapı kulpu serbest kenara, duraklat menüsü, uçak boyası (banyoya dokunmaz).
+    ///  2. Savaş Sahnesini Güncelle    → perde collider'ları kapanır, çalışma odası kapı kulpu serbest kenara, banyo LOD/occlusion
+    ///     görünürlüğü (lavabo), çalışma odasında minyatür pist + açık kapı (oyuncu pistten kalkar), yakıt kutuları, duraklat menüsü, uçak boyası.
     ///  3. Paket Materyallerini URP'ye Dönüştür (ThirdPartyMaterialConverter).
     /// Her iki sahne komutu Build Settings'i de günceller: 0 = MainMenuWorkbench, 1 = VictorianAirfixBattle.
     /// </summary>
@@ -875,15 +876,28 @@ namespace AirfixDogfighter.EditorTools
             Undo.SetCurrentGroupName("Airfix Savaş Sahnesini Güncelle");
             int undoGroup = Undo.GetCurrentGroup();
 
-            // Yalnızca perde collider'ları kapatılır. Banyo tavanına (Airfix_BathroomCeiling), açık banyo geçişine, duvarlara,
-            // Wing_Library'ye ve uçuşa dokunulmaz (eski FixBattleDoors ve banyo adımları çağrılmaz).
+            // Banyo tavanına (Airfix_BathroomCeiling), açık banyo geçişine ve duvarlara dokunulmaz (eski FixBattleDoors ve banyo
+            // geometri adımları çağrılmaz); banyoda yalnızca LOD/occlusion görünürlük ayarları yapılır.
             string doors = "\n  Perde çarpışma kutuları: " + DisableCurtainColliders(scene);
             doors += "\n  Çalışma odası kapı kulpu: " + FlipLibraryHandleToFreeEdge(scene);
             doors += "\n  Kayıp şişe prefab'ları: " + ReplaceMissingBottlePrefabs(scene);
+            doors += "\n  Banyo görünürlüğü (lavabo): " + FixBathroomVisibility(scene);
+            doors += "\n  Banyo giriş kapısı (açık geçiş): " + RemoveBathroomDoorAndSwitch(scene);
+            doors += "\n  Banyo girişindeki kapı objeleri: " + RemoveBathroomEntranceDoor(scene);
+            doors += "\n  Sabit ganimet kutuları: " + RemoveScenePickups(scene);
+            doors += "\n  Çalışma odası pisti: " + BuildLibraryRunway(scene);
+            doors += "\n  Çalışma odası kapısı ve anahtarları: " + SetupLibrarySwitches(scene);
+            doors += "\n  Seramikler (Ancient Pots + Mugs/Bowls/Plates): " + PlaceCeramics(scene);
+            doors += "\n  Kırılabilir eşya collider'ları: " + FixBreakableColliders(scene);
+            // Eşya yerleşiminden SONRA: yeni duvar/zemin parçaları seramik taramasını etkilemesin
+            doors += "\n  Çalışma odası duvarları: " + RepairLibraryWalls(scene);
+            doors += "\n  Çalışma odası perdeleri (LOD): " + ForceLibraryCurtainsVisible(scene);
+            doors += "\n  2. kat alt plakası (Subfloor): " + BuildUpperSubfloor(scene);
             string pause = EnsurePauseMenu(scene);
             string paint = EnsurePlayerPaint(scene);
             string lights = DisableFog() + " " + RebuildCeilingFills(scene) + " " + BrightenFarCorners(scene) + " " + RaisePostExposure(scene) + "\n  " + DisableThirdPartyLightScripts(scene) +
                             "\n  " + StopLightPopping(scene) + "\n  " + ConsolidateLights(scene);
+            string story = BuildStoryUnits(scene);   // hız ayarı görev uçaklarının zorluk ayarlarını ezmez (MissionUnits atlanır)
             string speeds = ApplyFlightSpeeds(scene);
             string shadows = LimitShadowCasters(scene);   // aydınlatma adımlarından SONRA: yeni kurulan ışıklar da kapsanır
 
@@ -895,7 +909,7 @@ namespace AirfixDogfighter.EditorTools
             string instancing = EnableGpuInstancing();
             Debug.Log("[Airfix] Savaş sahnesi güncellendi:" + doors + "\n  Duraklat: " + pause + "\n  Uçak boyası: " + paint +
                       "\n  Aydınlatma: " + lights + "\n  Gölge: " + shadows + "\n  URP: " + urp + "\n  GPU Instancing: " + instancing +
-                      "\n  Hız: " + speeds + "\n  " + build +
+                      "\n  Hız: " + speeds + "\n  Hikaye görev birimleri:\n    " + story + "\n  " + build +
                       "\n" + (saved ? "Kaydedildi: " + TargetScenePath : "KAYDEDİLEMEDİ: " + TargetScenePath));
         }
 
@@ -1492,6 +1506,7 @@ namespace AirfixDogfighter.EditorTools
             int players = 0, enemies = 0;
             foreach (GameObject root in scene.GetRootGameObjects())
             {
+                if (root.name == MissionUnitsName) continue;   // görev uçaklarının hız/dönüş değerleri zorluğa göre kurulur
                 foreach (AirfixDogfighter.Flight.AircraftController a in root.GetComponentsInChildren<AirfixDogfighter.Flight.AircraftController>(true))
                 {
                     var so = new SerializedObject(a);
@@ -1600,10 +1615,10 @@ namespace AirfixDogfighter.EditorTools
             return null;
         }
 
-        /// <summary>Sahnenin her yerindeki (pasifler dahil) Wing_Bathroom_DoorHinge ve Wing_Bathroom_Switch objelerini siler.</summary>
+        /// <summary>Sahnenin her yerindeki (pasifler dahil) banyo kapısı objelerini (DoorHinge, Gate, GateLeaf) ve anahtarını siler: banyo girişi açık geçiştir.</summary>
         private static string RemoveBathroomDoorAndSwitch(Scene scene)
         {
-            string[] names = { BathroomWing + "_DoorHinge", BathroomWing + "_Switch" };
+            string[] names = { BathroomWing + "_DoorHinge", BathroomWing + "_Switch", BathroomWing + "_Gate", BathroomWing + "_GateLeaf" };
             var doomed = new List<GameObject>();
             foreach (GameObject root in scene.GetRootGameObjects())
             {

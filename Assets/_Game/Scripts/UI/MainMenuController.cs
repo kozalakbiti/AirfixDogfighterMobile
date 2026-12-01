@@ -6,7 +6,8 @@ namespace AirfixDogfighter.UI
 {
     /// <summary>
     /// Maketçi çalışma masası ana menüsü. 3D istasyonlar (MainMenuStation) tıklanınca:
-    ///  • OYNA / GÖREVLER → savaş sahnesini yükler,
+    ///  • OYNA / GÖREVLER → koyu cam mod seçim penceresi: HİKAYE GÖREVİ (4 bölüm) ya da SERBEST UÇUŞ (tüm kapılar açık,
+    ///    zamansız); seçilen mod GameSettings.Mode (PlayerPrefs) ile savaş sahnesine aktarılır ve sahne yüklenir,
     ///  • UÇAK &amp; BOYA → kamera maket uçağa yakınlaşır; 3 uçak modelinden (Spitfire / Zero / P-38) ve 3 boya deseninden
     ///    biri seçilir (ikisi de PlayerPrefs'e kaydedilir),
     ///  • AYARLAR → ses seviyesi ve kontrol ayarları penceresi.
@@ -14,7 +15,7 @@ namespace AirfixDogfighter.UI
     /// </summary>
     public sealed class MainMenuController : MonoBehaviour
     {
-        private enum MenuState { Idle, Paint, Settings, Loading }
+        private enum MenuState { Idle, ModeSelect, Paint, Settings, Loading }
 
         [Header("Kamera")]
         [SerializeField] private Camera _camera;
@@ -38,7 +39,7 @@ namespace AirfixDogfighter.UI
         private float _moveTime = -1f;
         private Quaternion _planeStartRotation;
 
-        private GameObject _hint, _paintPanel, _settingsPanel, _loading;
+        private GameObject _hint, _modePanel, _paintPanel, _settingsPanel, _loading;
         private readonly Image[] _schemeFrames = new Image[3];
         private readonly Image[] _modelFrames = new Image[3];
         private TMP_Text _schemeLabel, _volumeValue, _sensitivityValue;
@@ -89,11 +90,9 @@ namespace AirfixDogfighter.UI
             switch (kind)
             {
                 case MainMenuStationKind.Play:
-                    _state = MenuState.Loading;
+                    _state = MenuState.ModeSelect;
                     _hint.SetActive(false);
-                    _loading.SetActive(true);
-                    GameSettings.Save();
-                    GameSettings.LoadScene(GameSettings.BattleSceneName, GameSettings.BattleScenePath);
+                    _modePanel.SetActive(true);
                     break;
                 case MainMenuStationKind.Paint:
                     _state = MenuState.Paint;
@@ -121,9 +120,22 @@ namespace AirfixDogfighter.UI
             }
             GameSettings.Save();
             _state = MenuState.Idle;
+            _modePanel.SetActive(false);
             _paintPanel.SetActive(false);
             _settingsPanel.SetActive(false);
             _hint.SetActive(true);
+        }
+
+        /// <summary>Mod seçildi: GameSettings.Mode (PlayerPrefs "Airfix_GameMode") kaydedilir, savaş sahnesi yüklenir.</summary>
+        private void StartGame(GameMode mode)
+        {
+            if (_state != MenuState.ModeSelect) return;   // çift dokunma
+            _state = MenuState.Loading;
+            GameSettings.Mode = mode;
+            GameSettings.Save();
+            _modePanel.SetActive(false);
+            _loading.SetActive(true);
+            GameSettings.LoadScene(GameSettings.BattleSceneName, GameSettings.BattleScenePath);
         }
 
         private void MoveCamera(Transform pose)
@@ -185,6 +197,7 @@ namespace AirfixDogfighter.UI
                 TextAnchor.MiddleCenter, center, Vector2.zero, new Vector2(1080f, 84f));
             _hint = hint.gameObject;
 
+            BuildModePanel(canvas);
             BuildPaintPanel(safe);
             BuildSettingsPanel(canvas);
 
@@ -193,6 +206,59 @@ namespace AirfixDogfighter.UI
                 center, Vector2.zero, new Vector2(900f, 120f));
             _loading = loading.gameObject;
             _loading.SetActive(false);
+        }
+
+        /// <summary>
+        /// OYNA / GÖREVLER mod seçim penceresi: ekranı karartan perde + ortada koyu yarı saydam cam panel (altın çerçeve),
+        /// yan yana iki büyük mod kartı (başlık, açıklama, son seçilen mod altın çerçeveyle işaretli) ve "&lt; Masaya Dön".
+        /// </summary>
+        private void BuildModePanel(RectTransform canvas)
+        {
+            var center = new Vector2(0.5f, 0.5f);
+            var top = new Vector2(0.5f, 1f);
+            Image dim = UiFactory.MakeFill(canvas, "ModeDim", new Color(0f, 0f, 0f, 0.5f));
+            Image panel = UiFactory.MakeImage(dim.transform, "ModePanel", center, Vector2.zero, new Vector2(1180f, 680f), UiFactory.Glass);
+            UiFactory.AddFrame(panel);
+            Transform p = panel.transform;
+
+            UiFactory.MakeText(p, "Title", "OYUN MODU SEÇ", 54, UiFactory.Gold, TextAnchor.MiddleCenter, top, new Vector2(0f, -62f), new Vector2(1100f, 80f));
+
+            string[] titles = { "HİKAYE GÖREVİ", "SERBEST UÇUŞ" };
+            string[] badges = { "4 BÖLÜM", "PRATİK / KEŞİF" };
+            string[] details =
+            {
+                "Bölüm 1: Ana Salonu temizle\nBölüm 2: Kapı anahtarlarını vur\nBölüm 3: Çalışma Odasını temizle\nBölüm 4: Banyo ve odaları temizle",
+                "Tüm oda kapıları açık\nGörev ve süre sınırı yok\nDüşmanlar yeniden doğar\nKonakta özgürce uç ve pratik yap"
+            };
+            GameMode[] modes = { GameMode.Story, GameMode.FreeFlight };
+            GameMode last = GameSettings.Mode;
+            const float cardW = 520f, cardH = 420f;
+            for (int i = 0; i < 2; i++)
+            {
+                GameMode mode = modes[i];
+                Vector2 pos = new Vector2((i == 0 ? -1f : 1f) * (cardW * 0.5f + 20f), 15f);
+                Image frame = SelectionFrame(p, "Frame_" + mode, center, pos, new Vector2(cardW + 10f, cardH + 10f));
+                frame.color = mode == last ? UiFactory.Gold : Color.clear;
+                Button card = UiFactory.MakeButton(p, "Mode_" + mode, null, center, pos, new Vector2(cardW, cardH),
+                    new Color32(24, 31, 44, 235), UiFactory.Cream, 30, () => StartGame(mode));
+                Transform c = card.transform;
+                UiFactory.MakeText(c, "Title", titles[i], 44, UiFactory.Gold, TextAnchor.MiddleCenter, top, new Vector2(0f, -62f), new Vector2(cardW - 40f, 64f));
+                UiFactory.MakeText(c, "Badge", badges[i], 26, UiFactory.Muted, TextAnchor.MiddleCenter, top, new Vector2(0f, -112f), new Vector2(cardW - 40f, 40f));
+                UiFactory.MakeImage(c, "Rule", top, new Vector2(0f, -142f), new Vector2(cardW - 120f, 2f), UiFactory.FrameGold);
+                TMP_Text body = UiFactory.MakeText(c, "Details", details[i], 28, UiFactory.Cream, TextAnchor.UpperCenter, top,
+                    new Vector2(0f, -265f), new Vector2(cardW - 60f, 210f), false);
+                body.lineSpacing = 12f;
+                UiFactory.MakeText(c, "Start", "BAŞLA  >", 30, UiFactory.Gold, TextAnchor.MiddleCenter, new Vector2(0.5f, 0f), new Vector2(0f, 38f), new Vector2(cardW - 40f, 44f))
+                    .richText = false;
+            }
+
+            Button back = UiFactory.MakeButton(p, "Back", "< Masaya Dön", new Vector2(0.5f, 0f), new Vector2(0f, 58f), new Vector2(360f, 80f),
+                new Color32(28, 36, 50, 250), UiFactory.Gold, 32, Back);
+            TMP_Text backLabel = back.GetComponentInChildren<TMP_Text>();
+            if (backLabel != null) backLabel.richText = false;
+
+            _modePanel = dim.gameObject;
+            _modePanel.SetActive(false);
         }
 
         private void BuildPaintPanel(RectTransform safe)

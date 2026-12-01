@@ -30,19 +30,13 @@ namespace AirfixDogfighter.EditorTools
             public string Message;
         }
 
+        // Banyo girişi kapısız, tamamen açık geçiştir; anahtarlı kapı yalnızca çalışma odasında.
         private static readonly GatedRoom[] GatedRooms =
         {
-            new GatedRoom { Wing = "Wing_Bathroom", Message = "Banyo Kapısı Açıldı!" },
             new GatedRoom { Wing = "Wing_Library", Message = "Kütüphane Kapısı Açıldı!" },
         };
+        private static readonly string[] PanelFixWings = { "Wing_Bathroom", "Wing_Library" };
 
-        private static readonly string[] StairWords = { "stair", "merdiven", "staircase", "steps" };
-        private static readonly string[] StairExcludeWords = { "rail", "banister", "baluster", "spindle", "carpet", "rod" };
-        private static readonly string[] TubWords = { "bathtub", "bath_tub", "bath tub", "tub", "kuvet", "küvet" };
-        private static readonly string[] BathWords = { "bath" };
-        private static readonly string[] BathExcludeWords = { "bathroom", "mat", "towel", "tile", "room", "robe", "sink" };
-        private static readonly string[] ShelfWords = { "bookshelf", "bookcase", "shelf", "shelves", "kitaplik", "kitaplık" };
-        private static readonly string[] NoWords = new string[0];
 
         public static void SetupGameSystems()
         {
@@ -66,14 +60,14 @@ namespace AirfixDogfighter.EditorTools
             int undoGroup = Undo.GetCurrentGroup();
             var report = new System.Text.StringBuilder();
 
-            // 1. Banyo (ve kütüphane) giriş çevresindeki çift/çakışan duvar panelleri
-            foreach (GatedRoom room in GatedRooms)
+            // 1. Banyo ve kütüphane giriş çevresindeki çift/çakışan duvar panelleri (banyo kapısız olsa da panel düzeltmesi sürer)
+            foreach (string wingName in PanelFixWings)
             {
-                Transform wing = wingsRoot.Find(room.Wing);
+                Transform wing = wingsRoot.Find(wingName);
                 if (wing == null) continue;
                 var names = new List<string>();
                 int hidden = HideDuplicatePanels(wing, wingsRoot, names);
-                report.Append("\n  ").Append(room.Wing).Append(": gizlenen çift/çakışan panel ").Append(hidden);
+                report.Append("\n  ").Append(wingName).Append(": gizlenen çift/çakışan panel ").Append(hidden);
                 for (int i = 0; i < names.Count && i < 8; i++) report.Append(i == 0 ? " (" : ", ").Append(names[i]);
                 if (names.Count > 0) report.Append(names.Count > 8 ? ", …)" : ")");
             }
@@ -105,17 +99,9 @@ namespace AirfixDogfighter.EditorTools
                 switches++;
             }
 
-            // 3. Airfix power-up kutuları
+            // 3. Sabit power-up kutusu YOK: ganimet yalnızca kırılan eşyalardan çıkar (eski kurulumdan kalanlar silinir)
             RemoveExisting(PickupsRootName);
-            var pickupsRoot = new GameObject(PickupsRootName);
-            Undo.RegisterCreatedObjectUndo(pickupsRoot, "Create Pickups");
-            Vector3 playerPos = playerGo.transform.position;
-            Transform bathroom = wingsRoot.Find("Wing_Bathroom"), library = wingsRoot.Find("Wing_Library");
-            report.Append("\n  Kutular: ")
-                  .Append(PlaceChandelierPickup(pickupsRoot.transform, mansion, playerGo.transform)).Append("; ")
-                  .Append(PlaceStairPickup(pickupsRoot.transform, mansion)).Append("; ")
-                  .Append(PlaceTubPickup(pickupsRoot.transform, bathroom)).Append("; ")
-                  .Append(PlaceShelfPickup(pickupsRoot.transform, library));
+            report.Append("\n  Kutular: sahneye sabit kutu konmaz (ganimet yalnızca kırılan eşyalardan)");
 
             // 4. Görev sistemi + HUD, prosedürel ses
             RemoveExisting(MissionObjectName);
@@ -139,7 +125,7 @@ namespace AirfixDogfighter.EditorTools
             Undo.CollapseUndoOperations(undoGroup);
             EnsureFolder(SceneFolder);
             bool saved = EditorSceneManager.SaveScene(scene, TargetScenePath, false);
-            Debug.Log("[Airfix] 5. Aşama kuruldu: " + switches + " kapı anahtarı, " + pickupsRoot.transform.childCount + " Airfix kutusu, " +
+            Debug.Log("[Airfix] 5. Aşama kuruldu: " + switches + " kapı anahtarı, " +
                       MissionObjectName + " (görev + HUD), " + AudioObjectName + " (prosedürel ses)." + report +
                       (hasListener ? "" : "\n  UYARI: sahnede AudioListener yok; sesler duyulmaz (ana kameraya eklenmeli).") + "\n" +
                       (saved ? "Kaydedildi: " + TargetScenePath : "KAYDEDİLEMEDİ: " + TargetScenePath));
@@ -1175,147 +1161,6 @@ namespace AirfixDogfighter.EditorTools
                 }
             }
             return false;
-        }
-
-        // ---------------------------------------------------------------- 3. Kutular
-
-        private static string PlaceChandelierPickup(Transform root, Transform mansion, Transform player)
-        {
-            Transform best = null;
-            Bounds bestBounds = default;
-            float bestDistance = float.MaxValue;
-            foreach (Transform t in mansion.GetComponentsInChildren<Transform>(false))
-            {
-                if (!ContainsAny(t.name.ToLowerInvariant(), ChandelierWords) || !TryGetMeshBounds(t, out Bounds b)) continue;
-                float d = (b.center - player.position).sqrMagnitude;
-                if (d >= bestDistance) continue;
-                best = t;
-                bestBounds = b;
-                bestDistance = d;
-            }
-
-            Vector3 pos;
-            string where;
-            if (best != null)
-            {
-                float floor = RaycastSolid(new Vector3(bestBounds.center.x, bestBounds.min.y - 0.5f, bestBounds.center.z), Vector3.down, 400f, out RaycastHit hit)
-                    ? hit.point.y : bestBounds.min.y - 30f;
-                float y = bestBounds.min.y - 8f;
-                if (y < floor + 10f) y = (floor + bestBounds.min.y) * 0.5f;
-                pos = new Vector3(bestBounds.center.x, y, bestBounds.center.z);
-                where = "avize altı ('" + best.name + "')";
-            }
-            else
-            {
-                pos = player.position + Vector3.ProjectOnPlane(player.forward, Vector3.up).normalized * 30f;
-                where = "avize bulunamadı → oyuncunun önü";
-            }
-            CreatePickup(root, "Pickup_Repair_Chandelier", pos, AirfixPickupKind.Repair);
-            return "Yeşil tamir: " + where;
-        }
-
-        private static string PlaceStairPickup(Transform root, Transform mansion)
-        {
-            if (!TryFindLargest(mansion, StairWords, StairExcludeWords, out Transform stairs, out Bounds b))
-            {
-                return "Sarı roket: merdiven bulunamadı — atlandı";
-            }
-            Vector3 pos = AboveSurface(new Vector3(b.center.x, b.max.y + 5f, b.center.z), 12f);
-            CreatePickup(root, "Pickup_Rockets_Stairwell", pos, AirfixPickupKind.Rockets);
-            return "Sarı roket: merdiven boşluğu ('" + stairs.name + "')";
-        }
-
-        private static string PlaceTubPickup(Transform root, Transform bathroom)
-        {
-            if (bathroom == null) return "Kırmızı süper tüfek: Wing_Bathroom yok — atlandı";
-            Vector3 pos;
-            string where;
-            if (TryFindLargest(bathroom, TubWords, NoWords, out Transform tub, out Bounds b) ||
-                TryFindLargest(bathroom, BathWords, BathExcludeWords, out tub, out b))
-            {
-                pos = AboveSurface(new Vector3(b.center.x, b.max.y + 5f, b.center.z), 10f);
-                where = "küvet üstü ('" + tub.name + "')";
-            }
-            else if (TryGetCoreBounds(bathroom, out Bounds core))
-            {
-                pos = AboveSurface(new Vector3(core.center.x, core.center.y, core.center.z), 12f);
-                where = "küvet bulunamadı → banyonun ortası";
-            }
-            else
-            {
-                return "Kırmızı süper tüfek: banyo sınırı yok — atlandı";
-            }
-            CreatePickup(root, "Pickup_SuperGun_Bathtub", pos, AirfixPickupKind.SuperGun);
-            return "Kırmızı süper tüfek: " + where;
-        }
-
-        private static string PlaceShelfPickup(Transform root, Transform library)
-        {
-            if (library == null || !TryGetCoreBounds(library, out Bounds core)) return "Yeşil tamir (kütüphane): Wing_Library yok — atlandı";
-            Vector3 pos;
-            string where;
-            if (TryFindLargest(library, ShelfWords, NoWords, out Transform shelf, out Bounds b))
-            {
-                bool thinX = b.size.x < b.size.z;
-                float dir = Mathf.Sign(thinX ? core.center.x - b.center.x : core.center.z - b.center.z);
-                float reach = (thinX ? b.size.x : b.size.z) * 0.5f + 9f;
-                Vector3 front = b.center + (thinX ? Vector3.right : Vector3.forward) * (dir * reach);
-                pos = AboveSurface(new Vector3(front.x, b.center.y, front.z), 12f);
-                where = "kitaplık önü ('" + shelf.name + "')";
-            }
-            else
-            {
-                pos = AboveSurface(core.center, 12f);
-                where = "kitaplık bulunamadı → kütüphanenin ortası";
-            }
-            CreatePickup(root, "Pickup_Repair_Bookshelf", pos, AirfixPickupKind.Repair);
-            return "Yeşil tamir: " + where;
-        }
-
-        /// <summary>Noktanın altındaki yüzeyin clearance kadar üstü; tavana yakınsa zemin–tavan ortası; geometri içindeyse yukarı itilir.</summary>
-        private static Vector3 AboveSurface(Vector3 from, float clearance)
-        {
-            float surface = RaycastSolid(from, Vector3.down, 400f, out RaycastHit floor) ? floor.point.y : from.y - clearance;
-            float y = surface + clearance;
-            if (RaycastSolid(new Vector3(from.x, surface + 1f, from.z), Vector3.up, 400f, out RaycastHit ceiling) &&
-                ceiling.point.y - surface < clearance * 2f + 2f)
-            {
-                y = (surface + ceiling.point.y) * 0.5f;
-            }
-            var pos = new Vector3(from.x, y, from.z);
-            for (int i = 0; i < 5 && Physics.CheckSphere(pos, 2.5f, ~0, QueryTriggerInteraction.Ignore); i++) pos.y += 3f;
-            return pos;
-        }
-
-        private static bool TryFindLargest(Transform root, string[] words, string[] exclude, out Transform best, out Bounds bestBounds)
-        {
-            best = null;
-            bestBounds = default;
-            float bestVolume = 0f;
-            foreach (Transform t in root.GetComponentsInChildren<Transform>(false))
-            {
-                string n = t.name.ToLowerInvariant();
-                if (!ContainsAny(n, words) || ContainsAny(n, exclude) || !TryGetMeshBounds(t, out Bounds b)) continue;
-                if (Mathf.Max(b.size.x, Mathf.Max(b.size.y, b.size.z)) > MaxCoreExtent) continue;
-                float v = Volume(b);
-                if (v <= bestVolume) continue;
-                best = t;
-                bestBounds = b;
-                bestVolume = v;
-            }
-            return best != null;
-        }
-
-        private static void CreatePickup(Transform root, string name, Vector3 position, AirfixPickupKind kind)
-        {
-            var go = new GameObject(name);
-            Undo.RegisterCreatedObjectUndo(go, "Create Pickup");
-            go.transform.SetParent(root, false);
-            go.transform.position = position;
-            var pickup = go.AddComponent<AirfixPickup>();
-            var so = new SerializedObject(pickup);
-            so.FindProperty("_kind").enumValueIndex = (int)kind;
-            so.ApplyModifiedPropertiesWithoutUndo();
         }
     }
 }

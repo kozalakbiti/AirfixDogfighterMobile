@@ -50,6 +50,18 @@ namespace AirfixDogfighter.Cameras
         [Tooltip("En yakın patlamadaki sarsıntı gücü (çarpma sarsıntısından hafif, zarif).")]
         [SerializeField] private float _explosionShakeStrength = 0.55f;
 
+        [Header("Engel Koruması")]
+        [Tooltip("Kamera ile uçak arasına duvar, mobilya, kitaplık, saksı girerse kamera engelin önüne çekilir.")]
+        [SerializeField] private LayerMask _collisionMask = Physics.DefaultRaycastLayers;
+        [SerializeField] private float _collisionRadius = 0.35f;
+        [Tooltip("Engelden sonra kameranın eski mesafesine dönüş hızı (birim/sn); yaklaşma anında olur.")]
+        [SerializeField] private float _collisionRecoverSpeed = 6f;
+        [SerializeField] private float _minCameraDistance = 1.2f;
+
+        private const int CollisionBufferSize = 8;
+        private readonly RaycastHit[] _collisionHits = new RaycastHit[CollisionBufferSize];
+        private float _collisionDistance = float.MaxValue;
+
         private System.Action<Vector3, float> _onExplosion;
         private Camera _camera;
         private Transform _transform;
@@ -115,9 +127,41 @@ namespace AirfixDogfighter.Cameras
             Quaternion basis = Quaternion.LookRotation(_targetTransform.forward, _smoothedUp);
             _position = _targetTransform.position + basis * _offset;
             _velocity = Vector3.zero;
-            _rotation = Quaternion.LookRotation(LookPoint() - _position, _smoothedUp);
+            _collisionDistance = float.MaxValue;
+            Vector3 safe = ResolveCollision(_position, 0f);
+            _rotation = Quaternion.LookRotation(LookPoint() - safe, _smoothedUp);
             _camera.fieldOfView = _baseFov;
-            _transform.SetPositionAndRotation(_position, _rotation);
+            _transform.SetPositionAndRotation(safe, _rotation);
+        }
+
+        /// <summary>
+        /// Uçaktan (pivot) istenen kamera noktasına küre süpürmesi (NonAlloc, GC yok). Uçağın kendisi ve hareketli birimler
+        /// (Rigidbody'li) yok sayılır. Engel varsa kamera engelin hemen önüne ANINDA çekilir (içine hiç girmez), engel
+        /// kalkınca yumuşakça eski mesafesine döner.
+        /// </summary>
+        private Vector3 ResolveCollision(Vector3 desired, float dt)
+        {
+            Vector3 pivot = _targetTransform.position + _smoothedUp * 0.6f;
+            Vector3 toCamera = desired - pivot;
+            float wanted = toCamera.magnitude;
+            if (wanted < 0.001f) return desired;
+            Vector3 dir = toCamera / wanted;
+
+            float allowed = wanted;
+            int count = Physics.SphereCastNonAlloc(pivot, _collisionRadius, dir, _collisionHits, wanted, _collisionMask, QueryTriggerInteraction.Ignore);
+            for (int i = 0; i < count; i++)
+            {
+                RaycastHit hit = _collisionHits[i];
+                if (hit.collider.attachedRigidbody != null) continue;   // uçağın kendisi, düşmanlar, tanklar
+                if (hit.distance <= 0f) continue;                      // pivot zaten içinde (uçak gövdesi temas halinde)
+                if (hit.distance < allowed) allowed = hit.distance;
+            }
+            allowed = Mathf.Max(_minCameraDistance, allowed - 0.05f);
+
+            if (allowed < _collisionDistance || dt <= 0f) _collisionDistance = allowed;   // yaklaşma: anında
+            else _collisionDistance = Mathf.Min(allowed, _collisionDistance + _collisionRecoverSpeed * dt);
+
+            return _collisionDistance >= wanted ? desired : pivot + dir * _collisionDistance;
         }
 
         private void LateUpdate()
@@ -140,8 +184,11 @@ namespace AirfixDogfighter.Cameras
             Vector3 desiredPosition = _targetTransform.position + basis * offset;
             _position = Vector3.SmoothDamp(_position, desiredPosition, ref _velocity, _positionSmoothTime, Mathf.Infinity, dt);
 
+            // Engel koruması: yay durumu (_position) bozulmaz, yalnızca görüntülenen konum engelin önüne çekilir
+            Vector3 cameraPosition = ResolveCollision(_position, dt);
+
             // Dönüş
-            Vector3 lookDir = LookPoint() - _position;
+            Vector3 lookDir = LookPoint() - cameraPosition;
             if (lookDir.sqrMagnitude > 0.0001f)
             {
                 Quaternion desiredRotation = Quaternion.LookRotation(lookDir, _smoothedUp);
@@ -163,7 +210,7 @@ namespace AirfixDogfighter.Cameras
                 _shake = Mathf.Lerp(_shake, 0f, 1f - Mathf.Exp(-_shakeDecay * dt));
             }
 
-            _transform.SetPositionAndRotation(_position + _rotation * shakeOffset, _rotation);
+            _transform.SetPositionAndRotation(cameraPosition + _rotation * shakeOffset, _rotation);
         }
 
         private Vector3 LookPoint()

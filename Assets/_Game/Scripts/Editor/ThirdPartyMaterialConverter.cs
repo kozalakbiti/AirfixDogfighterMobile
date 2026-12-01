@@ -127,6 +127,45 @@ namespace AirfixDogfighter.EditorTools
             return converted;
         }
 
+        /// <summary>
+        /// Verilen paket klasörlerindeki URP Lit olmayan TÜM .mat dosyalarını (built-in Standard / Standard (Specular setup),
+        /// HDRP, eksik shader) URP Lit'e zorla çevirir; ana doku _BaseMap'e (ve _MainTex'e), normal/AO/specular haritaları
+        /// ilgili URP slotlarına bağlanır. Zaten URP Lit olanlara dokunulmaz (tekrar çalıştırmak güvenli).
+        /// </summary>
+        public static int ConvertFolders(string[] folders, List<string> notes)
+        {
+            Shader lit = Shader.Find(UrpLitName);
+            if (lit == null)
+            {
+                notes.Add("'" + UrpLitName + "' bulunamadı; dönüşüm atlandı");
+                return 0;
+            }
+
+            var existing = new List<string>();
+            foreach (string f in folders)
+            {
+                if (AssetDatabase.IsValidFolder(f)) existing.Add(f);
+                else notes.Add("klasör yok: " + f);
+            }
+            if (existing.Count == 0) return 0;
+
+            int converted = 0;
+            foreach (string guid in AssetDatabase.FindAssets("t:Material", existing.ToArray()))
+            {
+                string path = AssetDatabase.GUIDToAssetPath(guid);
+                if (!path.EndsWith(".mat", StringComparison.OrdinalIgnoreCase)) continue;
+                var m = AssetDatabase.LoadAssetAtPath<Material>(path);
+                if (m == null || (m.shader != null && m.shader.name == UrpLitName)) continue;
+
+                string old = m.shader != null ? m.shader.name : "<null>";
+                Convert(m, lit);
+                converted++;
+                notes.Add(m.name + " → URP Lit (eski: " + old + ")");
+            }
+            if (converted > 0) AssetDatabase.SaveAssets();
+            return converted;
+        }
+
         private static void DisableEmission(Material material)
         {
             material.DisableKeyword("_EMISSION");
@@ -243,6 +282,7 @@ namespace AirfixDogfighter.EditorTools
             Texture normalMap = FindTexture(so, out _, out _, "_NormalMap", "_BumpMap", "_Normal_Map");
             Texture emissionMap = FindTexture(so, out _, out _, "_EmissiveColorMap", "_EmissionMap", "_Emmision_Map", "_Emission_Map");
             Texture specMap = FindTexture(so, out _, out _, "_SpecGlossMap", "_Specular_Smoothness_Map", "_SpecularColorMap");
+            Texture occlusionMap = FindTexture(so, out _, out _, "_OcclusionMap");
             bool hasColor = FindColor(so, out Color baseColor, "_BaseColor", "_Color", "_Base_Color_Tint");
             bool hasSpecColor = FindColor(so, out Color specColor, "_SpecColor", "_Specular_Tint", "_SpecularColor");
             bool hasMetallic = FindFloat(so, out float metallic, "_Metallic");
@@ -296,6 +336,11 @@ namespace AirfixDogfighter.EditorTools
             {
                 material.SetTexture("_BumpMap", normalMap);
                 material.EnableKeyword("_NORMALMAP");
+            }
+            if (occlusionMap != null)
+            {
+                material.SetTexture("_OcclusionMap", occlusionMap);
+                material.EnableKeyword("_OCCLUSIONMAP");
             }
             if (hasMetallic) material.SetFloat("_Metallic", metallic);
             if (hasSmoothness) material.SetFloat("_Smoothness", smoothness);

@@ -5,10 +5,17 @@ using UnityEngine.Rendering;
 namespace AirfixDogfighter.Combat
 {
     /// <summary>
-    /// Vurularak açılan kapı anahtarı. Duvara monte, kırmızı/sarı yanıp sönen ışıklı buton; oyuncu mermisi ya da roketi
-    /// isabet edince yeşile döner ve bağlı kapı kanadı menteşesi etrafında yumuşakça odaya doğru açılır (en fazla 85°).
-    /// Kapalıyken TargetRegistry'de olduğu için auto-aim ve roket kilidi anahtarı hedefleyebilir.
-    /// Görseli (ahşap plaka + yanan buton) çalışma anında kendisi kurar; sahnede yalnızca bu bileşen + kapı referansı gerekir.
+    /// Vurularak kapıyı açıp kapatan anahtar. Duvara monte, ışıklı buton: kapı kapalıyken kırmızı/sarı yanıp söner, açıkken
+    /// yeşil yanar. Oyuncu mermisi ya da roketi isabet edince kapı kanadı menteşesi etrafında yumuşakça açılır; açıkken tekrar
+    /// vurulursa kapanır (art arda mermilerle titremesin diye kısa bekleme süresi vardır; animasyon yarıdayken de geri döner).
+    ///
+    /// Bağlı anahtarlar: _master atanmış anahtar (ör. çalışma odasının İÇ tarafındaki kopya) kapıyı kendisi sürmez; vurulunca
+    /// isteği ana anahtara iletir. Ana anahtar kapıyı açıp kapatır ve bütün bağlı anahtarların ışığını (kırmızı/yeşil) aynı
+    /// anda günceller. Görev sistemi kopyaları ayrıca saymaz.
+    ///
+    /// Kapalıyken TargetRegistry'de olduğu için auto-aim ve roket kilidi anahtarı hedefleyebilir; DamageableRegistry kaydı
+    /// her zaman açıktır (açık kapı da vurularak kapatılabilir). Görseli (ahşap plaka + yanan buton) ve katı BoxCollider'ı
+    /// çalışma anında kendisi kurar; sahnede yalnızca bu bileşen + kapı (ya da ana anahtar) referansı gerekir.
     /// </summary>
     [DisallowMultipleComponent]
     public sealed class DoorSwitchTarget : MonoBehaviour, ITargetable
@@ -16,14 +23,23 @@ namespace AirfixDogfighter.Combat
         private static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
         private static readonly int EmissionColorId = Shader.PropertyToID("_EmissionColor");
         private const float MaxOpenAngle = 85f;
+        private const int MaxFollowers = 4;
+        private const int IgnoreRaycastLayer = 2;
 
         [Header("Kapı")]
-        [Tooltip("Açılınca menteşesi etrafında odaya doğru dönen kapı kanadı.")]
+        [Tooltip("Açılınca menteşesi etrafında odaya doğru dönen kapı kanadı (bağlı kopya anahtarda boş bırakılır).")]
         [SerializeField] private Transform _door;
         [Tooltip("En fazla açılma açısı; kanat duvardan dışarı taşmasın diye 85° ile sınırlıdır.")]
         [SerializeField, Range(10f, MaxOpenAngle)] private float _openAngle = MaxOpenAngle;
         [SerializeField] private float _openDuration = 1.6f;
         [SerializeField] private string _openMessage = "Kapı Açıldı!";
+        [SerializeField] private string _closeMessage = "Kapı Kapandı!";
+        [Tooltip("İşaretliyse kapı oyun başında tam açık başlar; anahtar yeşil yanar (vurulunca kapanır).")]
+        [SerializeField] private bool _startOpen;
+        [Tooltip("Aynı kapıyı süren ana anahtar. Atanırsa bu anahtar bir kopyadır: vurulunca ana anahtarı tetikler, ışığı senkron yanar.")]
+        [SerializeField] private DoorSwitchTarget _master;
+        [Tooltip("Art arda isabetlerde kapı aç-kapa titremesin: bir geçişten sonra bu süre yeni isabet yok sayılır.")]
+        [SerializeField] private float _toggleCooldown = 0.9f;
 
         [Header("Menteşe (editör kurucusu kaydeder)")]
         [Tooltip("İşaretliyse _door bir DoorHinge objesidir: pivotu menteşe eksenidir ve doğrudan kendi etrafında döndürülür.")]
@@ -47,8 +63,32 @@ namespace AirfixDogfighter.Combat
         [SerializeField] private Color _openColor = new Color(0.15f, 1f, 0.3f);
         [SerializeField] private float _emissionIntensity = 2.2f;
 
-        /// <summary>Herhangi bir anahtar açıldığında (görev sistemi ve ses dinler).</summary>
+        /// <summary>Bir kapı açıldığında ya da kapandığında (görev bildirimi ve ses dinler). Yalnızca ana anahtar tetikler.</summary>
         public static event Action<DoorSwitchTarget> Activated;
+
+        /// <summary>Kilitli anahtar vurulduğunda (Hikaye Görev 1: çalışma odası kapısı). Ana anahtar tetikler.</summary>
+        public static event Action<DoorSwitchTarget> LockedHit;
+
+        private bool _locked;
+
+        /// <summary>Kilitliyken vurulan anahtar kapıyı açıp kapatmaz (görev sistemi kilitler / açar); kopya ana anahtara iletir.</summary>
+        public bool Locked
+        {
+            get => _master != null ? _master.Locked : _locked;
+            set
+            {
+                if (_master != null) { _master.Locked = value; return; }
+                _locked = value;
+                RefreshRegistration();
+                for (int i = 0; i < _followerCount; i++)
+                {
+                    if (_followers[i] != null) _followers[i].RefreshRegistration();
+                }
+            }
+        }
+
+        private readonly DoorSwitchTarget[] _followers = new DoorSwitchTarget[MaxFollowers];
+        private int _followerCount;
 
         private Transform _transform;
         private Renderer _buttonRenderer;
@@ -56,16 +96,22 @@ namespace AirfixDogfighter.Combat
         private MaterialPropertyBlock _block;
         private Vector3 _doorClosedPosition;
         private Quaternion _doorClosedRotation;
-        private Vector3 _hinge;            // menteşe ekseninin dünya noktası (kanadın anahtara yakın dikey kenarı)
-        private float _swingSign = 1f;     // serbest kenar odaya (anahtarın arkasına) doğru dönsün
+        private Vector3 _hinge;            // menteşe ekseninin dünya noktası
+        private float _swingSign = 1f;     // serbest kenar odaya doğru dönsün
         private bool _open;
         private bool _highlighted;
-        private bool _registered;
-        private float _doorProgress = -1f;   // <0: animasyon yok
+        private bool _damageRegistered;
+        private bool _targetRegistered;
+        private float _door01;             // kanadın açıklığı: 0 kapalı … 1 tam açık
+        private float _cooldown;
         private float _pulseTime;
 
         public bool IsOpen => _open;
+        /// <summary>Kopya anahtar (ana anahtara bağlı): görev sayacında ayrıca sayılmaz.</summary>
+        public bool IsLinkedCopy => _master != null;
         public string OpenMessage => _openMessage;
+        /// <summary>Son geçişe göre ekran mesajı (açıldı / kapandı).</summary>
+        public string StateMessage => _open ? _openMessage : _closeMessage;
         public bool IsAlive => !_open;
         public Vector3 AimPoint => _transform.position;
         public Vector3 Velocity => Vector3.zero;
@@ -74,25 +120,54 @@ namespace AirfixDogfighter.Combat
         private static void ResetStatics()
         {
             Activated = null;
+            LockedHit = null;
         }
 
         private void Awake()
         {
             _transform = transform;
             _block = new MaterialPropertyBlock();
+            if (_master == this) _master = null;
             BuildVisual();
+
+            if (_master != null)
+            {
+                _master.AddFollower(this);
+                return;   // kopya: kapıya dokunmaz
+            }
 
             if (_door != null)
             {
                 LockClosed();
                 SetupHinge();
             }
+            if (_startOpen)
+            {
+                _open = true;
+                _door01 = 1f;
+                PoseDoor();
+            }
+        }
+
+        private void Start()
+        {
+            // Kopya, ana anahtarın başlangıç durumunu alır (ana anahtarın Awake'i bu noktada çalışmış olur)
+            if (_master != null) SyncState(_master._open);
+            else ApplyLight();
+        }
+
+        private void AddFollower(DoorSwitchTarget follower)
+        {
+            for (int i = 0; i < _followerCount; i++)
+            {
+                if (_followers[i] == follower) return;
+            }
+            if (_followerCount < MaxFollowers) _followers[_followerCount++] = follower;
         }
 
         /// <summary>
         /// Kanat oyun başında tam kapalı başlar ve yalnızca bu bileşen tarafından açılır: kayıtlı kapalı duruş uygulanır;
-        /// kapı paketinden gelebilecek Animator/Animation ve paket script'leri kapatılır, Rigidbody'ler kinematik yapılır
-        /// (açılmadan önce kendi kendine kapanma/sallanma hareketi olmasın).
+        /// kapı paketinden gelebilecek Animator/Animation ve paket script'leri kapatılır, Rigidbody'ler kinematik yapılır.
         /// </summary>
         private void LockClosed()
         {
@@ -122,7 +197,7 @@ namespace AirfixDogfighter.Combat
 
         /// <summary>
         /// Menteşe: kanadın yatayda geniş ekseni boyunca, anahtara yakın uç kenarı. Dönüş yönü, serbest kenarın anahtarın
-        /// arkasına (konaktan odaya, yani anahtarın baktığı yönün tersine) gideceği şekilde seçilir.
+        /// arkasına (konaktan odaya) gideceği şekilde seçilir. DoorHinge'de editörün hesapladığı yön kullanılır.
         /// </summary>
         private void SetupHinge()
         {
@@ -132,7 +207,6 @@ namespace AirfixDogfighter.Combat
 
             if (_hingeIsPivot)
             {
-                // DoorHinge: pivot = menteşe ekseni; yön editörde odanın gerçek merkezine göre hesaplandı
                 _hinge = _door.position;
                 _swingSign = (_openSign >= 0f ? 1f : -1f) * invert;
                 return;
@@ -153,7 +227,7 @@ namespace AirfixDogfighter.Combat
             float side = Vector3.Dot(_transform.position - b.center, tangent) >= 0f ? 1f : -1f;
             _hinge = b.center + tangent * (side * halfWidth);
 
-            Vector3 free = -tangent * side;                                 // menteşeden serbest kenara
+            Vector3 free = -tangent * side;
             Vector3 intoRoom = Vector3.ProjectOnPlane(-_transform.forward, Vector3.up);
             Vector3 swung = Quaternion.AngleAxis(MaxOpenAngle, Vector3.up) * free;
             _swingSign = (Vector3.Dot(swung, intoRoom) >= 0f ? 1f : -1f) * invert;
@@ -161,12 +235,21 @@ namespace AirfixDogfighter.Combat
 
         private void OnEnable()
         {
-            if (!_open) Register();
+            RefreshRegistration();
         }
 
         private void OnDisable()
         {
-            Unregister();
+            if (_damageRegistered)
+            {
+                _damageRegistered = false;
+                DamageableRegistry.Unregister(_collider);
+            }
+            if (_targetRegistered)
+            {
+                _targetRegistered = false;
+                TargetRegistry.Unregister(this);
+            }
         }
 
         /// <summary>Görev sistemi: anahtarı daha hızlı ve parlak yanıp söndürür.</summary>
@@ -177,23 +260,77 @@ namespace AirfixDogfighter.Combat
 
         public void TakeDamage(float amount, Vector3 point, Vector3 normal)
         {
-            if (_open) return;
             CombatFx.PlaySparks(point, normal, 10);
-            Activate();
+            if (_master != null) _master.RequestToggle();
+            else RequestToggle();
         }
 
-        private void Activate()
+        /// <summary>Ana anahtar: kapıyı aç/kapa, tüm bağlı anahtarların ışığını eşitle, olayı bir kez tetikle.</summary>
+        private void RequestToggle()
         {
-            _open = true;
-            Unregister();
-            ApplyButtonColor(_openColor, _emissionIntensity);
-            if (_door != null) _doorProgress = 0f;
+            if (_cooldown > 0f) return;
+            _cooldown = _toggleCooldown;
+            if (_locked)
+            {
+                LockedHit?.Invoke(this);   // görev: "kapı kilitli" bildirimi
+                return;
+            }
+
+            _open = !_open;
+            RefreshRegistration();
+            ApplyLight();
+            for (int i = 0; i < _followerCount; i++)
+            {
+                if (_followers[i] != null) _followers[i].SyncState(_open);
+            }
             Activated?.Invoke(this);
+        }
+
+        /// <summary>Serbest Uçuş: kapıyı olay tetiklemeden açar (bildirim yok); kopya ana anahtara iletir. Vurularak yine kapatılabilir.</summary>
+        public void ForceOpen()
+        {
+            if (_master != null)
+            {
+                _master.ForceOpen();
+                return;
+            }
+            if (_open) return;
+            _open = true;
+            RefreshRegistration();
+            ApplyLight();
+            for (int i = 0; i < _followerCount; i++)
+            {
+                if (_followers[i] != null) _followers[i].SyncState(true);
+            }
+        }
+
+        private void SyncState(bool open)
+        {
+            _open = open;
+            RefreshRegistration();
+            ApplyLight();
+        }
+
+        /// <summary>Hasar kaydı her zaman (açık kapı da vurularak kapanır); hedef (auto-aim/roket kilidi) yalnızca kapalıyken.</summary>
+        private void RefreshRegistration()
+        {
+            if (_collider == null || !isActiveAndEnabled) return;
+            if (!_damageRegistered)
+            {
+                _damageRegistered = true;
+                DamageableRegistry.Register(_collider, this);
+            }
+            bool wantTarget = !_open && !Locked;   // kilitli kapı auto-aim / roket hedefi olmaz
+            if (wantTarget == _targetRegistered) return;
+            _targetRegistered = wantTarget;
+            if (wantTarget) TargetRegistry.Register(this);
+            else TargetRegistry.Unregister(this);
         }
 
         private void Update()
         {
             float dt = Time.deltaTime;
+            if (_cooldown > 0f) _cooldown -= dt;
 
             if (!_open)
             {
@@ -201,21 +338,28 @@ namespace AirfixDogfighter.Combat
                 float pulse = 0.5f + 0.5f * Mathf.Sin(_pulseTime);
                 Color color = Color.Lerp(_idleColorA, _idleColorB, pulse);
                 ApplyButtonColor(color, _emissionIntensity * (_highlighted ? 1.2f + pulse : 0.7f + 0.5f * pulse));
-                return;
             }
 
-            if (_doorProgress < 0f)
-            {
-                enabled = false;   // açık ve animasyon bitti: Update durur
-                return;
-            }
+            // Kanat (yalnızca ana anahtar): hedef açıklığa doğru ilerler; yarıdayken ters vurulursa oradan geri döner
+            if (_door == null || _master != null) return;
+            float target = _open ? 1f : 0f;
+            if (Mathf.Approximately(_door01, target)) return;
+            _door01 = Mathf.MoveTowards(_door01, target, dt / Mathf.Max(0.05f, _openDuration));
+            PoseDoor();
+        }
 
-            _doorProgress = Mathf.Min(1f, _doorProgress + dt / Mathf.Max(0.05f, _openDuration));
-            float angle = Mathf.Min(_openAngle, MaxOpenAngle) * Mathf.SmoothStep(0f, 1f, _doorProgress) * _swingSign;
+        private void PoseDoor()
+        {
+            if (_door == null) return;
+            float angle = Mathf.Min(_openAngle, MaxOpenAngle) * Mathf.SmoothStep(0f, 1f, _door01) * _swingSign;
             Quaternion swing = Quaternion.AngleAxis(angle, Vector3.up);
             _door.SetPositionAndRotation(_hinge + swing * (_doorClosedPosition - _hinge), swing * _doorClosedRotation);
+        }
 
-            if (_doorProgress >= 1f) _doorProgress = -1f;   // kanat açık kalır (collider'ı ile birlikte)
+        private void ApplyLight()
+        {
+            if (_open) ApplyButtonColor(_openColor, _emissionIntensity);
+            else ApplyButtonColor(_idleColorA, _emissionIntensity);
         }
 
         private void ApplyButtonColor(Color color, float intensity)
@@ -225,22 +369,6 @@ namespace AirfixDogfighter.Combat
             _block.SetColor(BaseColorId, color);
             _block.SetColor(EmissionColorId, color * intensity);
             _buttonRenderer.SetPropertyBlock(_block);
-        }
-
-        private void Register()
-        {
-            if (_registered || _collider == null) return;
-            _registered = true;
-            DamageableRegistry.Register(_collider, this);
-            TargetRegistry.Register(this);
-        }
-
-        private void Unregister()
-        {
-            if (!_registered) return;
-            _registered = false;
-            DamageableRegistry.Unregister(_collider);
-            TargetRegistry.Unregister(this);
         }
 
         // ---------------------------------------------------------------- Görsel (Awake'te bir kez)
@@ -265,10 +393,15 @@ namespace AirfixDogfighter.Combat
             _buttonRenderer = CreatePart("Button", cube, buttonMaterial, new Vector3(0f, 0f, 0.6f),
                 new Vector3(_plateSize.x * 0.5f, _plateSize.y * 0.5f, 0.35f)).GetComponent<Renderer>();
 
+            // Katı, açık, Default katmanda isabet kutusu: plakadan biraz büyük ve duvardan 1.3 birim öne taşar
+            // (mermi/roket ışını duvara çarpmadan önce anahtara değer; sığ açılı atışlar da algılanır).
+            if (gameObject.layer == IgnoreRaycastLayer) gameObject.layer = 0;
             var box = GetComponent<BoxCollider>();
             if (box == null) box = gameObject.AddComponent<BoxCollider>();
-            box.center = new Vector3(0f, 0f, 0.4f);
-            box.size = new Vector3(_plateSize.x, _plateSize.y, 0.8f);
+            box.isTrigger = false;
+            box.enabled = true;
+            box.center = new Vector3(0f, 0f, 0.65f);
+            box.size = new Vector3(_plateSize.x * 1.15f, _plateSize.y * 1.15f, 1.3f);
             _collider = box;
         }
 

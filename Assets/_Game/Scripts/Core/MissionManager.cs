@@ -8,29 +8,47 @@ using UnityEngine.SceneManagement;
 namespace AirfixDogfighter.Core
 {
     /// <summary>
-    /// Sıralı görev akışı:
-    ///   1) Ana Salonu Temizle — konaktaki (WingUnits dışındaki) tüm düşman uçak, tank ve askerler.
-    ///   2) Banyo & Kütüphane kapı anahtarlarını vurarak odaları aç — anahtarlar vurgulanır.
-    ///   3) Odalardaki düşmanları yok et — WingUnits altındaki (adı "Wing_" ile başlayan) birimler.
-    ///   → "GÖREV TAMAMLANDI! ZAFER!" (Tekrar Oyna).
-    /// Görev sırasında yok edilen düşman bir daha doğmaz: ölümünden _deactivateDelay sn sonra (ya da yeniden doğmaya
-    /// kalkarsa hemen) GameObject'i kapatılır. AI kodu değiştirilmez; durum yalnızca IsAlive ile izlenir.
+    /// Oyun modu ana menüden gelir (GameSettings.Mode, PlayerPrefs "Airfix_GameMode").
+    /// HİKAYE GÖREVİ — 4 görev sırayla; her görevin birimleri yalnızca o görev başlayınca etkinleşir:
+    ///   1) Çalışma Odasını Temizle — oyuncu çalışma odası pistinden kalkar, oda kapısı KİLİTLİ; kolay devriye uçakları.
+    ///      Bitince "GÖREV 1 TAMAMLANDI! Çalışma Odası Kapısı Açıldı" + kapı açılır.
+    ///   2) Alt Kat Salonu — karargah noktaları, tanklar, piyade mangaları, orta zorlukta avcılar.
+    ///   3) Banyo (kapısız, açık geçiş) — küvette yüzen savaş gemileri, lavabo/dolap üstü uçaksavar kuleleri, avcılar.
+    ///   4) FİNAL: Üst Kat — Boss uçak ve seçkin avcılar. → Zafer ekranı (skor, yok edilen hedef, Tekrar Oyna / Ana Menü).
+    ///   Birim grubu adından çıkarılır: "M1_"/"Library" → 1, "M3_"/"Bathroom" → 3, "M4_"/"Upper"/"Boss" → 4, diğerleri → 2.
+    ///   Görevde yok edilen düşman bir daha doğmaz: ölümünden _deactivateDelay sn sonra GameObject'i kapatılır.
+    ///   Birimi olmayan görev kendiliğinden geçilir.
+    /// SERBEST UÇUŞ — tüm birimler etkin, tüm oda kapıları başta açılır (bildirimsiz), görev/zafer/süre yok; düşmanlar normal
+    ///   şekilde yeniden doğar (pratik), HUD yalnızca düşürülen düşman sayısını gösterir.
     /// Update'te allocation yoktur; HUD yalnızca Changed olayında güncellenir.
     /// </summary>
     [DisallowMultipleComponent]
     public sealed class MissionManager : MonoBehaviour
     {
-        public enum Stage { ClearSalon, OpenDoors, ClearRooms, Victory }
+        public enum Stage { ClearStudy, ClearSalon, ClearBathroom, ClearUpper, Victory, FreeFlight }
 
-        private const string ClearSalonTitle = "GÖREV 1: Ana Salonu Temizle";
-        private const string OpenDoorsTitle = "GÖREV 2: Banyo & Kütüphane Kapı Anahtarlarını Vurarak Odaları Aç!";
-        private const string ClearRoomsTitle = "GÖREV 3: Odalardaki Düşmanları Yok Et";
-        private const string VictoryTitle = "GÖREV TAMAMLANDI! ZAFER!";
+        private const string ClearStudyTitle = "GÖREV 1/4: Çalışma Odasını Temizle";
+        private const string ClearSalonTitle = "GÖREV 2/4: Alt Kat Salonunu Temizle";
+        private const string ClearBathroomTitle = "GÖREV 3/4: Banyoyu Temizle";
+        private const string ClearUpperTitle = "GÖREV 4/4 (FİNAL): Üst Katı Temizle";
+        private const string VictoryTitle = "TEBRİKLER! TÜM HİKAYE GÖREVLERİ TAMAMLANDI!";
+        private const string FreeFlightTitle = "SERBEST UÇUŞ";
+        private const string FreeFlightIntro = "SERBEST UÇUŞ: Tüm kapılar açık — süre yok, özgürce keşfet!";
 
-        [Tooltip("Oda birimlerinin kök objesi (editör kurucusu bu adla oluşturur).")]
-        [SerializeField] private string _wingUnitsRootName = "WingUnits";
-        [Tooltip("Oda birimlerinin ad öneki.")]
-        [SerializeField] private string _wingUnitPrefix = "Wing_";
+        private const string Mission1Done = "GÖREV 1 TAMAMLANDI! Çalışma Odası Kapısı Açıldı";
+        private const string Mission2Done = "GÖREV 2 TAMAMLANDI! Banyoya İlerle";
+        private const string Mission3Done = "GÖREV 3 TAMAMLANDI! Üst Kat Finaline Çık";
+        private const string LockedMessage = "Kapı kilitli! Önce çalışma odasındaki düşmanları temizle.";
+
+        // Görev grupları (Stage sırasıyla aynı)
+        private const int GroupStudy = 0, GroupSalon = 1, GroupBathroom = 2, GroupUpper = 3;
+
+        [Tooltip("Görev 1 (çalışma odası) birim / kapı anahtarı adında geçen kelime.")]
+        [SerializeField] private string _studyKeyword = "Library";
+        [Tooltip("Görev 3 (banyo) birim / kapı anahtarı adında geçen kelime.")]
+        [SerializeField] private string _bathroomKeyword = "Bathroom";
+        [Tooltip("Görev 4 (üst kat) birim adında geçen kelime.")]
+        [SerializeField] private string _upperKeyword = "Upper";
         [SerializeField] private float _deactivateDelay = 4f;
         [Tooltip("Zafer ekranından bu kadar (gerçek) sn sonra oyun durdurulur.")]
         [SerializeField] private float _victoryPauseDelay = 1.5f;
@@ -39,7 +57,7 @@ namespace AirfixDogfighter.Core
         {
             public ITargetable Target;
             public GameObject GameObject;
-            public bool InRoom;
+            public int Group;
             public bool Killed;
             public float DeactivateAt;
         }
@@ -56,12 +74,15 @@ namespace AirfixDogfighter.Core
         private DoorSwitchTarget[] _switches = Array.Empty<DoorSwitchTarget>();
         private float _victoryTime = -1f;
 
-        public Stage CurrentStage { get; private set; } = Stage.ClearSalon;
+        public Stage CurrentStage { get; private set; } = Stage.ClearStudy;
         public int Remaining { get; private set; } = -1;
         public int StageTotal { get; private set; }
+        /// <summary>Serbest Uçuş modunda (görev yok, kapılar açık).</summary>
+        public bool IsFreeFlight { get; private set; }
+        /// <summary>Düşürülen / yok edilen düşman sayısı (Hikaye: zafer ekranı, Serbest Uçuş: HUD).</summary>
+        public int Kills { get; private set; }
         public string Title => TitleOf(CurrentStage);
-        /// <summary>Kalan sayacın etiketi ("Kalan düşman" / "Kapalı kapı").</summary>
-        public string CounterLabel => CurrentStage == Stage.OpenDoors ? "Kapalı kapı" : "Kalan düşman";
+        public string CounterLabel => "Kalan düşman";
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ResetStatics()
@@ -79,17 +100,20 @@ namespace AirfixDogfighter.Core
         {
             Instance = this;
             Time.timeScale = 1f;
+            TechLevelManager.ResetForMission();   // görev Teknoloji Seviyesi 1 ile başlar
         }
 
         private void OnEnable()
         {
             DoorSwitchTarget.Activated += OnSwitchActivated;
+            DoorSwitchTarget.LockedHit += OnSwitchLocked;
             AirfixPickup.Collected += OnPickupCollected;
         }
 
         private void OnDisable()
         {
             DoorSwitchTarget.Activated -= OnSwitchActivated;
+            DoorSwitchTarget.LockedHit -= OnSwitchLocked;
             AirfixPickup.Collected -= OnPickupCollected;
         }
 
@@ -100,8 +124,9 @@ namespace AirfixDogfighter.Core
 
         private void Start()
         {
-            EnemyFighterAI[] fighters = FindObjectsByType<EnemyFighterAI>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
-            EnemyUnitBase[] units = FindObjectsByType<EnemyUnitBase>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
+            // Pasif birimler de bulunur (görev birimleri sahnede kapalı kaydedilmiş olabilir)
+            EnemyFighterAI[] fighters = FindObjectsByType<EnemyFighterAI>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+            EnemyUnitBase[] units = FindObjectsByType<EnemyUnitBase>(FindObjectsInactive.Include, FindObjectsSortMode.None);
             _enemies = new Tracked[fighters.Length + units.Length];
             int n = 0;
             for (int i = 0; i < fighters.Length; i++) _enemies[n++] = Track(fighters[i], fighters[i].gameObject);
@@ -109,12 +134,69 @@ namespace AirfixDogfighter.Core
 
             _switches = FindObjectsByType<DoorSwitchTarget>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
 
-            CurrentStage = Stage.ClearSalon;
-            StageTotal = CountLeft(false);
-            Evaluate(true);
-            Notify(Title);
+            if (GameSettings.Mode == GameMode.FreeFlight) StartFreeFlight();
+            else StartStory();
 
             CacheVenueLights();
+        }
+
+        /// <summary>Hikaye: yalnızca Görev 1 birimleri etkin; çalışma odası kapısı kapalı ve kilitli.</summary>
+        private void StartStory()
+        {
+            for (int i = 0; i < _enemies.Length; i++)
+            {
+                if (_enemies[i].GameObject != null) _enemies[i].GameObject.SetActive(_enemies[i].Group == GroupStudy);
+            }
+            SetSwitchesLocked(_studyKeyword, true);
+
+            CurrentStage = Stage.ClearStudy;
+            StageTotal = CountLeft(GroupStudy);
+            Evaluate(true);
+            Notify(Title);
+        }
+
+        /// <summary>Serbest Uçuş: tüm birimler etkin, tüm oda kapıları bildirimsiz açılır; görev aşamaları ve zafer devre dışı.</summary>
+        private void StartFreeFlight()
+        {
+            IsFreeFlight = true;
+            CurrentStage = Stage.FreeFlight;
+            for (int i = 0; i < _enemies.Length; i++)
+            {
+                if (_enemies[i].GameObject != null && !_enemies[i].GameObject.activeSelf) _enemies[i].GameObject.SetActive(true);
+            }
+            for (int i = 0; i < _switches.Length; i++)
+            {
+                if (_switches[i] != null && !_switches[i].IsLinkedCopy) _switches[i].ForceOpen();
+            }
+            Kills = 0;
+            Remaining = 0;
+            StageTotal = 0;
+            Changed?.Invoke();
+            Notify(FreeFlightIntro);
+        }
+
+
+        /// <summary>Serbest Uçuş: düşen düşmanı say; yeniden doğanı tekrar izle (devre dışı bırakma yok).</summary>
+        private void UpdateFreeFlight()
+        {
+            bool changed = false;
+            for (int i = 0; i < _enemies.Length; i++)
+            {
+                ref Tracked e = ref _enemies[i];
+                if (e.GameObject == null) continue;
+                bool alive = e.Target.IsAlive;
+                if (!e.Killed && !alive)
+                {
+                    e.Killed = true;
+                    Kills++;
+                    changed = true;
+                }
+                else if (e.Killed && alive)
+                {
+                    e.Killed = false;
+                }
+            }
+            if (changed) Changed?.Invoke();
         }
 
         // ---------------------------------------------------------------- Mekân ışığı koruması
@@ -125,7 +207,7 @@ namespace AirfixDogfighter.Core
         [Header("Mekân ışığı koruması")]
         [Tooltip("Malikane lambaları uzaklaşınca sönmesin: kapatılsa / kısılsa bile her karede geri getirilir.")]
         [SerializeField] private bool _lockVenueLights = true;
-        [SerializeField] private string[] _unitRootNames = { "PlayerPlane", "Enemies", "GroundUnits", "WingUnits" };
+        [SerializeField] private string[] _unitRootNames = { "PlayerPlane", "Enemies", "GroundUnits", "WingUnits", "MissionUnits" };
 
         private Light[] _venueLights = Array.Empty<Light>();
         private float[] _venueIntensity = Array.Empty<float>();
@@ -184,14 +266,36 @@ namespace AirfixDogfighter.Core
 
         private Tracked Track(ITargetable target, GameObject go)
         {
-            Transform root = go.transform.root;
-            bool inRoom = go.name.StartsWith(_wingUnitPrefix, StringComparison.Ordinal) ||
-                          (root != null && root.name == _wingUnitsRootName);
-            return new Tracked { Target = target, GameObject = go, InRoom = inRoom };
+            return new Tracked { Target = target, GameObject = go, Group = GroupOf(go.name) };
+        }
+
+        private int GroupOf(string unitName)
+        {
+            // Görev birimleri (editör kurucusu): "M1_" … "M4_" öneki
+            if (unitName.Length > 3 && unitName[0] == 'M' && unitName[2] == '_' && unitName[1] >= '1' && unitName[1] <= '4') return unitName[1] - '1';
+            // Oda birimleri: "Wing_<Oda>_…" (konak birimlerinin adındaki mobilya adı yanlış eşleşmesin diye yalnızca Wing_ önekli adlar)
+            if (unitName.StartsWith("Wing_", StringComparison.Ordinal))
+            {
+                if (Has(unitName, _studyKeyword)) return GroupStudy;
+                if (Has(unitName, _bathroomKeyword)) return GroupBathroom;
+                if (Has(unitName, _upperKeyword)) return GroupUpper;
+            }
+            return GroupSalon;
+        }
+
+        private static bool Has(string text, string word)
+        {
+            return !string.IsNullOrEmpty(word) && text.IndexOf(word, StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         private void Update()
         {
+            if (IsFreeFlight)
+            {
+                UpdateFreeFlight();
+                return;
+            }
+
             if (CurrentStage == Stage.Victory)
             {
                 if (_victoryTime >= 0f && Time.unscaledTime - _victoryTime >= _victoryPauseDelay)
@@ -210,9 +314,10 @@ namespace AirfixDogfighter.Core
 
                 if (!e.Killed)
                 {
-                    if (e.Target.IsAlive) continue;
+                    if (!e.GameObject.activeInHierarchy || e.Target.IsAlive) continue;   // henüz başlamamış görevin birimi
                     e.Killed = true;
                     e.DeactivateAt = now + _deactivateDelay;
+                    Kills++;
                     continue;
                 }
 
@@ -228,6 +333,7 @@ namespace AirfixDogfighter.Core
             int remaining = RemainingFor(CurrentStage);
             while (remaining == 0 && CurrentStage != Stage.Victory)
             {
+                CompleteStage(CurrentStage);
                 EnterStage(CurrentStage + 1);
                 remaining = RemainingFor(CurrentStage);
                 force = true;
@@ -238,81 +344,111 @@ namespace AirfixDogfighter.Core
             Changed?.Invoke();
         }
 
+        /// <summary>Biten görevin ödülü: kapı açılır + "GÖREV n TAMAMLANDI!" bildirimi.</summary>
+        private void CompleteStage(Stage stage)
+        {
+            switch (stage)
+            {
+                case Stage.ClearStudy:
+                    SetSwitchesLocked(_studyKeyword, false);
+                    OpenSwitches(_studyKeyword);
+                    Notify(Mission1Done);
+                    break;
+                case Stage.ClearSalon:
+                    Notify(Mission2Done);
+                    break;
+                case Stage.ClearBathroom:
+                    Notify(Mission3Done);
+                    break;
+            }
+        }
+
         private void EnterStage(Stage stage)
         {
             CurrentStage = stage;
-            switch (stage)
+            if (stage == Stage.Victory)
             {
-                case Stage.OpenDoors:
-                    for (int i = 0; i < _switches.Length; i++)
-                    {
-                        if (_switches[i] != null) _switches[i].SetHighlighted(true);
-                    }
-                    StageTotal = _switches.Length;
-                    Notify("Ana Salon Temizlendi! Kapı anahtarlarını vurun!");
-                    break;
-                case Stage.ClearRooms:
-                    StageTotal = CountLeft(true);
-                    Notify(ClearRoomsTitle);
-                    break;
-                case Stage.Victory:
-                    StageTotal = 0;
-                    _victoryTime = Time.unscaledTime;
-                    Notify(VictoryTitle);
-                    break;
+                StageTotal = 0;
+                _victoryTime = Time.unscaledTime;
+                Notify(VictoryTitle);
+                return;
             }
+
+            int group = (int)stage;
+            for (int i = 0; i < _enemies.Length; i++)
+            {
+                ref Tracked e = ref _enemies[i];
+                if (e.Group == group && !e.Killed && e.GameObject != null && !e.GameObject.activeSelf) e.GameObject.SetActive(true);
+            }
+            StageTotal = CountLeft(group);
         }
 
         private int RemainingFor(Stage stage)
         {
-            switch (stage)
-            {
-                case Stage.ClearSalon: return CountLeft(false);
-                case Stage.OpenDoors: return ClosedSwitches();
-                case Stage.ClearRooms: return CountLeft(true);
-                default: return 0;
-            }
+            return stage <= Stage.ClearUpper ? CountLeft((int)stage) : 0;
         }
 
-        private int CountLeft(bool inRoom)
+        private int CountLeft(int group)
         {
             int count = 0;
             for (int i = 0; i < _enemies.Length; i++)
             {
-                if (_enemies[i].InRoom == inRoom && !_enemies[i].Killed && _enemies[i].GameObject != null) count++;
+                if (_enemies[i].Group == group && !_enemies[i].Killed && _enemies[i].GameObject != null) count++;
             }
             return count;
         }
 
-        private int ClosedSwitches()
+        private void SetSwitchesLocked(string keyword, bool locked)
         {
-            int count = 0;
             for (int i = 0; i < _switches.Length; i++)
             {
-                if (_switches[i] != null && !_switches[i].IsOpen) count++;
+                DoorSwitchTarget sw = _switches[i];
+                if (sw != null && !sw.IsLinkedCopy && Has(sw.name, keyword)) sw.Locked = locked;
             }
-            return count;
+        }
+
+        private void OpenSwitches(string keyword)
+        {
+            for (int i = 0; i < _switches.Length; i++)
+            {
+                DoorSwitchTarget sw = _switches[i];
+                if (sw != null && !sw.IsLinkedCopy && Has(sw.name, keyword)) sw.ForceOpen();
+            }
         }
 
         private static string TitleOf(Stage stage)
         {
             switch (stage)
             {
+                case Stage.ClearStudy: return ClearStudyTitle;
                 case Stage.ClearSalon: return ClearSalonTitle;
-                case Stage.OpenDoors: return OpenDoorsTitle;
-                case Stage.ClearRooms: return ClearRoomsTitle;
+                case Stage.ClearBathroom: return ClearBathroomTitle;
+                case Stage.ClearUpper: return ClearUpperTitle;
+                case Stage.FreeFlight: return FreeFlightTitle;
                 default: return VictoryTitle;
             }
         }
 
         private void OnSwitchActivated(DoorSwitchTarget sw)
         {
-            Notify(sw.OpenMessage);
+            Notify(sw.StateMessage);   // açıldı / kapandı
+        }
+
+        private static void OnSwitchLocked(DoorSwitchTarget sw)
+        {
+            Notify(LockedMessage);
         }
 
         private static void OnPickupCollected(AirfixPickupKind kind, Vector3 position, string message)
         {
             Notify(message);
+        }
+
+        /// <summary>Zafer ekranındaki "Ana Menü": zamanı geri açar ve ana menü sahnesini yükler.</summary>
+        public void ReturnToMenu()
+        {
+            Time.timeScale = 1f;
+            GameSettings.LoadScene(GameSettings.MainMenuSceneName, GameSettings.MainMenuScenePath);
         }
 
         /// <summary>Zafer ekranındaki "Tekrar Oyna": zamanı geri açar ve sahneyi yeniden yükler.</summary>

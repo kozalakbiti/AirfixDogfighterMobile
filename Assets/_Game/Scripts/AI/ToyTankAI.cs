@@ -36,11 +36,26 @@ namespace AirfixDogfighter.AI
         [Tooltip("Atış başına ek nişan hatası (derece); temel spread'e eklenir.")]
         [SerializeField] private float _aimError = 2.5f;
 
+        [Header("Seri atış (uçaksavar / gemi)")]
+        [Tooltip("Nişan tutunca art arda atılan mermi sayısı (1 = tek atış, tank).")]
+        [SerializeField] private int _burstCount = 1;
+        [SerializeField] private float _burstInterval = 0.12f;
+
+        [Header("Yüzme (küvetteki savaş gemisi)")]
+        [Tooltip("> 0: su üstünde yukarı-aşağı salınım ve hafif yalpa (birim).")]
+        [SerializeField] private float _bobAmplitude;
+        [SerializeField] private float _bobSpeed = 1.6f;
+
         [Header("Ölüm")]
         [SerializeField] private float _turretLaunchSpeed = 10f;
         [SerializeField] private float _deathAnimTime = 1.6f;
+        [Tooltip("Gemi: ölünce suya batar (enkaz aşağı iner).")]
+        [SerializeField] private float _sinkSpeed;
 
         private Vector3 _waypoint;
+        private float _baseY;
+        private float _bobPhase;
+        private int _shotsInBurst;
         private float _turretYaw;
         private float _barrelPitch;
         private float _fireTimer;
@@ -69,6 +84,8 @@ namespace AirfixDogfighter.AI
             }
 
             if (_patrolCenter == Vector3.zero) _patrolCenter = CachedTransform.position;
+            _baseY = CachedTransform.position.y;
+            _bobPhase = Random.value * 6.28f;
 
             // Ölçeklenmiş tankta (ör. 0.5) sonda gövdenin hemen önünden, gövde yüksekliğinin ortasından başlasın.
             var box = GetComponent<BoxCollider>();
@@ -86,8 +103,21 @@ namespace AirfixDogfighter.AI
 
         protected override void TickAlive(float dt)
         {
-            Drive(dt);
+            if (_moveSpeed > 0f) Drive(dt);   // uçaksavar kulesi: sabit
+            if (_bobAmplitude > 0f) Bob(dt);
             AimAndFire(dt);
+        }
+
+        /// <summary>Gemi: su yüzeyinde salınım + hafif yalpa (yaw korunur).</summary>
+        private void Bob(float dt)
+        {
+            _bobPhase += _bobSpeed * dt;
+            if (_bobPhase > 1000f) _bobPhase -= 1000f;
+            Vector3 position = CachedTransform.position;
+            position.y = _baseY + Mathf.Sin(_bobPhase) * _bobAmplitude;
+            float yaw = CachedTransform.eulerAngles.y;
+            Quaternion rotation = Quaternion.Euler(Mathf.Sin(_bobPhase * 0.7f) * 2f, yaw, Mathf.Sin(_bobPhase * 0.9f + 1f) * 3f);
+            CachedTransform.SetPositionAndRotation(position, rotation);
         }
 
         private void Drive(float dt)
@@ -110,7 +140,8 @@ namespace AirfixDogfighter.AI
             if (blocked) PickWaypoint();
 
             Quaternion targetRotation = Quaternion.LookRotation(toWaypoint.normalized, Vector3.up);
-            Quaternion rotation = Quaternion.RotateTowards(CachedTransform.rotation, targetRotation, _hullTurnRate * dt);
+            Quaternion current = Quaternion.Euler(0f, CachedTransform.eulerAngles.y, 0f);   // gemi yalpası yön hesabını bozmasın
+            Quaternion rotation = Quaternion.RotateTowards(current, targetRotation, _hullTurnRate * dt);
 
             // Hedefe dönük değilken yerinde dön (paletli tank gibi).
             float facing = Vector3.Angle(rotation * Vector3.forward, toWaypoint);
@@ -153,7 +184,17 @@ namespace AirfixDogfighter.AI
                          Mathf.Abs(_barrelPitch - targetPitch) < _aimTolerance;
             if (!aimed) return;
 
-            _fireTimer = _fireInterval;
+            // Seri: _burstCount mermi _burstInterval arayla, ardından _fireInterval bekleme
+            _shotsInBurst++;
+            if (_shotsInBurst >= Mathf.Max(1, _burstCount))
+            {
+                _shotsInBurst = 0;
+                _fireTimer = _fireInterval;
+            }
+            else
+            {
+                _fireTimer = _burstInterval;
+            }
             Transform muzzle = _muzzle != null ? _muzzle : _barrel;
             Fire(muzzle.position, ApplyAimError(muzzle.forward, _aimError));
         }
@@ -200,6 +241,7 @@ namespace AirfixDogfighter.AI
             if (_deathTimer <= 0f) return;
 
             _deathTimer -= dt;
+            if (_sinkSpeed > 0f) CachedTransform.position += Vector3.down * (_sinkSpeed * dt);   // gemi batar
             if (_turret != null)
             {
                 _turretVelocity += Physics.gravity * dt;
@@ -219,6 +261,7 @@ namespace AirfixDogfighter.AI
             _turretYaw = 0f;
             _barrelPitch = 0f;
             _fireTimer = 0f;
+            _shotsInBurst = 0;
             _deathTimer = 0f;
 
             if (_turret != null)
