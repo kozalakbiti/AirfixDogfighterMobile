@@ -147,12 +147,12 @@ namespace AirfixDogfighter.UI
                 UiFactory.SliderTrack, UiFactory.SliderFill, UiFactory.Cream, OnVolumeChanged);
             _volumeValue = UiFactory.MakeSliderCaption(_volumeSlider, "Ses Seviyesi", 32, UiFactory.Cream, UiFactory.Gold);
 
-            _sensitivitySlider = UiFactory.MakeSlider(s, "SensSlider", top, new Vector2(0f, -360f), sliderSize,
+            _sensitivitySlider = UiFactory.MakeSlider(s, "SensSlider", top, new Vector2(0f, -375f), sliderSize,
                 GameSettings.MinSensitivity, GameSettings.MaxSensitivity, GameSettings.JoystickSensitivity,
                 UiFactory.SliderTrack, UiFactory.SliderFill, UiFactory.Cream, OnSensitivityChanged);
             _sensitivityValue = UiFactory.MakeSliderCaption(_sensitivitySlider, "Kontrol Hassasiyeti", 32, UiFactory.Cream, UiFactory.Gold);
 
-            _invertToggle = UiFactory.MakeLabeledToggle(s, "InvertY", top, new Vector2(-240f, -455f), 56f, GameSettings.InvertY,
+            _invertToggle = UiFactory.MakeLabeledToggle(s, "InvertY", top, new Vector2(-240f, -460f), 56f, GameSettings.InvertY,
                 UiFactory.ButtonDark, UiFactory.Gold, "Yukarı/Aşağı Ters", 32, UiFactory.Cream, 420f, OnInvertChanged);
 
             UiFactory.MakeButton(s, "Back", "< Geri", top, new Vector2(0f, -575f), buttonSize, UiFactory.ButtonDark, UiFactory.Cream, 38, CloseSettings);

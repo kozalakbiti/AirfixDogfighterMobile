@@ -10581,8 +10581,9 @@ MonoBehaviour:
   _weapon: {fileID: 1782536562}
   _camera: {fileID: 0}
   _hideTouchControlsOnDesktop: 0
-  _crosshairFollowsAim: 0
-  _aimDistance: 60
+  _crosshairOnAimLine: 1
+  _crosshairAimDistance: 140
+  _crosshairSize: 52
   _speedDisplayMultiplier: 3.6
   _joystickSize: 300
   _joystickPosition: {x: 270, y: 270}
@@ -45523,9 +45524,6 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::AirfixDogfighter.UI.PauseMenu
   _buttonPosition: {x: -430, y: -80}
   _buttonSize: 100
-  _panelColor: {r: 0.12, g: 0.08, b: 0.05, a: 0.94}
-  _paperColor: {r: 1, g: 0.89, b: 0.35, a: 1}
-  _inkColor: {r: 0.16, g: 0.1, b: 0.05, a: 1}
 --- !u!4 &515529690
 Transform:
   m_ObjectHideFlags: 0

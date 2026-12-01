@@ -552,9 +552,9 @@ namespace AirfixDogfighter.EditorTools
             noteCollider.size = new Vector3(0.2f, 0.2f, 0.02f);
 
             Vector3 bottom = worldPos - note.up * 0.1f;
-            float h = Mathf.Max(0.02f, bottom.y - DeskTop);
-            Part(station, PrimitiveType.Cylinder, "NoteStick", station.InverseTransformPoint(new Vector3(bottom.x, DeskTop + h * 0.5f, bottom.z + 0.004f)),
-                Vector3.zero, new Vector3(0.008f, h * 0.5f, 0.008f), stick);
+            float stickHeight = Mathf.Max(0.02f, bottom.y - DeskTop);   // kart yüksekliği sabiti 'h' ile çakışmasın
+            Part(station, PrimitiveType.Cylinder, "NoteStick", station.InverseTransformPoint(new Vector3(bottom.x, DeskTop + stickHeight * 0.5f, bottom.z + 0.004f)),
+                Vector3.zero, new Vector3(0.008f, stickHeight * 0.5f, 0.008f), stick);
             return note;
         }
 

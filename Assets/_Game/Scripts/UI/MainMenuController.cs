@@ -216,7 +216,7 @@ namespace AirfixDogfighter.UI
             {
                 int index = i;
                 Vector2 pos = new Vector2((i - 1) * (modelW + modelGap), -152f);
-                _modelFrames[i] = UiFactory.MakeImage(p, "ModelFrame_" + i, top, pos, new Vector2(modelW + 8f, 100f), Color.clear);
+                _modelFrames[i] = SelectionFrame(p, "ModelFrame_" + i, top, pos, new Vector2(modelW + 8f, 100f));
                 UiFactory.MakeButton(p, "Model_" + i, modelLabels[i], top, pos, new Vector2(modelW, 92f), UiFactory.ButtonDark, UiFactory.Cream, 26, () => SelectModel(index));
             }
 
@@ -230,7 +230,7 @@ namespace AirfixDogfighter.UI
                 Vector2 pos = new Vector2(0f, -340f - i * 115f);
 
                 // Seçim çerçevesi (seçili olan sarı yanar) + buton
-                _schemeFrames[i] = UiFactory.MakeImage(p, "Frame_" + i, top, pos, new Vector2(inner + 8f, 102f), Color.clear);
+                _schemeFrames[i] = SelectionFrame(p, "Frame_" + i, top, pos, new Vector2(inner + 8f, 102f));
                 Button b = UiFactory.MakeButton(p, "Scheme_" + i, null, top, pos, new Vector2(inner, 94f), UiFactory.ButtonDark, UiFactory.Cream, 30, () => SelectScheme(index));
                 Transform bt = b.transform;
                 // Önce renk kutucukları (sol 150 px), sonra metin: metin kutucukların sağından 16 px boşlukla başlar, üst üste binmez
@@ -253,6 +253,21 @@ namespace AirfixDogfighter.UI
             _paintPanel.SetActive(false);
         }
 
+        /// <summary>
+        /// Seçim çerçevesi: yalnızca kenarı çizilen (içi boş) altın çerçeve. Dolu bir altın kare yarı saydam butonun
+        /// arkasından görünüp onu sarı/kahverengiye boyuyordu. Rengi RefreshScheme verir (seçili = altın, değil = saydam).
+        /// </summary>
+        private static Image SelectionFrame(Transform parent, string name, Vector2 anchor, Vector2 pos, Vector2 size)
+        {
+            Image img = UiFactory.MakeImage(parent, name, anchor, pos, size, Color.clear);
+            img.sprite = UiFactory.Border;
+            img.type = Image.Type.Sliced;
+            img.fillCenter = false;
+            img.pixelsPerUnitMultiplier = 0.6f;   // ≈ 3 px kalınlık
+            img.raycastTarget = false;
+            return img;
+        }
+
         private void BuildSettingsPanel(RectTransform canvas)
         {
             var center = new Vector2(0.5f, 0.5f);
@@ -270,11 +285,11 @@ namespace AirfixDogfighter.UI
             _volumeValue = UiFactory.MakeSliderCaption(volume, "Ses Seviyesi", 32, UiFactory.Cream, UiFactory.Gold);
 
             // Kontroller: joystick hassasiyeti + Y ekseni
-            Slider sens = UiFactory.MakeSlider(p, "SensSlider", top, new Vector2(0f, -345f), new Vector2(700f, 56f), GameSettings.MinSensitivity, GameSettings.MaxSensitivity,
+            Slider sens = UiFactory.MakeSlider(p, "SensSlider", top, new Vector2(0f, -360f), new Vector2(700f, 56f), GameSettings.MinSensitivity, GameSettings.MaxSensitivity,
                 GameSettings.JoystickSensitivity, UiFactory.SliderTrack, UiFactory.SliderFill, UiFactory.Cream, OnSensitivityChanged);
             _sensitivityValue = UiFactory.MakeSliderCaption(sens, "Joystick Hassasiyeti", 32, UiFactory.Cream, UiFactory.Gold);
 
-            _invertToggle = UiFactory.MakeLabeledToggle(p, "InvertY", top, new Vector2(-320f, -445f), 56f, GameSettings.InvertY, UiFactory.ButtonDark, UiFactory.Gold,
+            _invertToggle = UiFactory.MakeLabeledToggle(p, "InvertY", top, new Vector2(-320f, -455f), 56f, GameSettings.InvertY, UiFactory.ButtonDark, UiFactory.Gold,
                 "Yukarı/Aşağı Ters (uçak kumandası gibi)", 32, UiFactory.Cream, 650f, OnInvertChanged);
 
             UiFactory.MakeButton(p, "Close", "Kaydet ve Kapat", new Vector2(0.5f, 0f), new Vector2(0f, 70f), new Vector2(400f, 88f),

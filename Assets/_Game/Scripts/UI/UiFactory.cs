@@ -149,12 +149,14 @@ namespace AirfixDogfighter.UI
 
         // ---------------------------------------------------------------- Tema: yarı saydam koyu cam + amber/altın vurgu
 
-        /// <summary>Panel zemini: koyu füme/lacivert cam (RGBA 18, 22, 30, 215).</summary>
-        public static readonly Color Glass = new Color(18f / 255f, 22f / 255f, 30f / 255f, 215f / 255f);
-        /// <summary>İnce kenarlık, başlık ve seçim vurgusu: sıcak amber/altın.</summary>
+        /// <summary>Panel zemini: şeffaf koyu antrasit/lacivert cam (14, 18, 26, 175) — arkadaki 3D masa net görünür.</summary>
+        public static readonly Color Glass = new Color32(14, 18, 26, 175);
+        /// <summary>Başlık ve seçim vurgusu: sıcak amber/altın.</summary>
         public static readonly Color Gold = new Color(0.93f, 0.7f, 0.3f, 1f);
-        /// <summary>Koyu modern buton zemini.</summary>
-        public static readonly Color ButtonDark = new Color(0.15f, 0.18f, 0.24f, 0.96f);
+        /// <summary>Panel kenarlığı: ince altın/amber (235, 185, 75, 190).</summary>
+        public static readonly Color FrameGold = new Color32(235, 185, 75, 190);
+        /// <summary>Buton zemini: yarı saydam koyu gri-mavi (28, 36, 50, 210).</summary>
+        public static readonly Color ButtonDark = new Color32(28, 36, 50, 210);
         /// <summary>Yüksek kontrastlı açık krem metin.</summary>
         public static readonly Color Cream = new Color(0.97f, 0.94f, 0.86f, 1f);
         /// <summary>İkincil (soluk) metin.</summary>
@@ -162,15 +164,54 @@ namespace AirfixDogfighter.UI
         public static readonly Color SliderTrack = new Color(0.27f, 0.31f, 0.39f, 1f);
         public static readonly Color SliderFill = new Color(0.82f, 0.6f, 0.24f, 1f);
 
-        /// <summary>Panellere ince sıcak altın kenarlık + yumuşak alt gölge. Kurulumda bir kez eklenir.</summary>
+        private static Sprite _border;
+
+        /// <summary>
+        /// 9-dilim çerçeve sprite'ı (2 px opak kenar, içi boş). Yarı saydam panellerde Outline/Shadow yerine kullanılır:
+        /// uGUI Outline/Shadow panelin TAMAMININ kaydırılmış kopyalarını altına çizer; saydam camın arkasından altın+siyah
+        /// kopyalar görünüp paneli opak kahverengiye çeviriyordu. Bu çerçeve yalnızca kenarı boyar.
+        /// </summary>
+        public static Sprite Border
+        {
+            get
+            {
+                if (_border != null) return _border;
+                const int n = 16, edge = 2;
+                var tex = new Texture2D(n, n, TextureFormat.RGBA32, false) { filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp };
+                var px = new Color32[n * n];
+                for (int y = 0; y < n; y++)
+                {
+                    for (int x = 0; x < n; x++)
+                    {
+                        bool onEdge = x < edge || y < edge || x >= n - edge || y >= n - edge;
+                        px[y * n + x] = onEdge ? new Color32(255, 255, 255, 255) : new Color32(255, 255, 255, 0);
+                    }
+                }
+                tex.SetPixels32(px);
+                tex.Apply();
+                _border = Sprite.Create(tex, new Rect(0f, 0f, n, n), new Vector2(0.5f, 0.5f), 100f, 0, SpriteMeshType.FullRect,
+                    new Vector4(4f, 4f, 4f, 4f));
+                return _border;
+            }
+        }
+
+        /// <summary>Ebeveyni kaplayan, yalnızca kenarı çizilen ince çerçeve (içi tamamen saydam, tıklamayı yutmaz).</summary>
+        public static Image MakeBorder(Transform parent, string name, Color color, float pixelsPerUnitMultiplier = 1f)
+        {
+            Image img = MakeFill(parent, name, color);
+            img.sprite = Border;
+            img.type = Image.Type.Sliced;
+            img.fillCenter = false;
+            img.pixelsPerUnitMultiplier = pixelsPerUnitMultiplier;
+            img.raycastTarget = false;
+            return img;
+        }
+
+        /// <summary>Yarı saydam panele ince altın/amber kenarlık (ilk çocuk; içerik üstünde çizilir). Kurulumda bir kez eklenir.</summary>
         public static void AddFrame(Graphic g)
         {
-            var outline = g.gameObject.AddComponent<Outline>();
-            outline.effectColor = new Color(Gold.r, Gold.g, Gold.b, 0.85f);
-            outline.effectDistance = new Vector2(1.5f, -1.5f);
-            var shadow = g.gameObject.AddComponent<Shadow>();
-            shadow.effectColor = new Color(0f, 0f, 0f, 0.5f);
-            shadow.effectDistance = new Vector2(5f, -7f);
+            Image frame = MakeBorder(g.transform, "Frame", FrameGold);
+            frame.transform.SetAsFirstSibling();
         }
 
         /// <summary>
@@ -179,19 +220,26 @@ namespace AirfixDogfighter.UI
         /// </summary>
         public static TextMeshProUGUI MakeSliderCaption(Slider slider, string caption, int fontSize, Color captionColor, Color valueColor)
         {
+            const float lift = 28f;          // kaydırıcının üst kenarından +28 px yukarıda (tutamak kök yüksekliğinin içinde kalır)
+            const float valueWidth = 150f;   // "%100" / "1,0x"
             var root = (RectTransform)slider.transform;
             float w = root.sizeDelta.x;
             float h = fontSize + 12f;
+            float labelWidth = Mathf.Max(360f, w - valueWidth);   // "Joystick Hassasiyeti" sonundaki "i" kesilmesin
+
             TextMeshProUGUI label = MakeText(root, "Caption", caption, fontSize, captionColor, TextAnchor.LowerLeft,
-                new Vector2(0f, 1f), Vector2.zero, new Vector2(w * 0.7f, h));
+                new Vector2(0f, 1f), Vector2.zero, new Vector2(labelWidth, h));
             label.rectTransform.pivot = new Vector2(0f, 0f);
-            label.rectTransform.anchoredPosition = new Vector2(0f, 6f);
+            label.rectTransform.anchoredPosition = new Vector2(0f, lift);
+            label.textWrappingMode = TextWrappingModes.NoWrap;
+            label.overflowMode = TextOverflowModes.Overflow;
 
             TextMeshProUGUI value = MakeText(root, "Value", "", fontSize, valueColor, TextAnchor.LowerRight,
-                new Vector2(1f, 1f), Vector2.zero, new Vector2(w * 0.3f, h));
+                new Vector2(1f, 1f), Vector2.zero, new Vector2(valueWidth, h));
             value.rectTransform.pivot = new Vector2(1f, 0f);
-            value.rectTransform.anchoredPosition = new Vector2(0f, 6f);
+            value.rectTransform.anchoredPosition = new Vector2(0f, lift);
             value.textWrappingMode = TextWrappingModes.NoWrap;
+            value.overflowMode = TextOverflowModes.Overflow;
             return value;
         }
 
@@ -200,18 +248,19 @@ namespace AirfixDogfighter.UI
         {
             Image img = MakeImage(parent, name, anchor, position, size, background);
             var button = img.gameObject.AddComponent<Button>();
-            button.targetGraphic = img;
+            // Hover / basılı / seçili: altın çerçeve belirir (normalde gizli). ColorTint, çerçevenin rengini çarpar:
+            // normal = alfa 0 → görünmez, diğerleri = beyaz → FrameGold'un tamamı. Saydam zemin rengi değişmez.
+            Image hover = MakeBorder(img.transform, "HoverFrame", new Color(Gold.r, Gold.g, Gold.b, 1f), 0.75f);
+            button.targetGraphic = hover;
             ColorBlock colors = button.colors;
-            colors.highlightedColor = new Color(1f, 1f, 1f, 1f);
-            colors.pressedColor = new Color(0.8f, 0.8f, 0.8f, 1f);
+            colors.normalColor = new Color(1f, 1f, 1f, 0f);
+            colors.highlightedColor = Color.white;
+            colors.pressedColor = Color.white;
+            colors.selectedColor = Color.white;
+            colors.disabledColor = new Color(1f, 1f, 1f, 0f);
+            colors.colorMultiplier = 1f;
             colors.fadeDuration = 0.08f;
             button.colors = colors;
-            var edge = img.gameObject.AddComponent<Outline>();     // ince, soluk altın kenar (modern koyu buton)
-            edge.effectColor = new Color(Gold.r, Gold.g, Gold.b, 0.35f);
-            edge.effectDistance = new Vector2(1f, -1f);
-            var shadow = img.gameObject.AddComponent<Shadow>();
-            shadow.effectColor = new Color(0f, 0f, 0f, 0.35f);
-            shadow.effectDistance = new Vector2(2f, -3f);
             if (onClick != null) button.onClick.AddListener(onClick);
             if (!string.IsNullOrEmpty(label))
             {
