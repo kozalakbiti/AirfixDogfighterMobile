@@ -14,7 +14,7 @@ namespace AirfixDogfighter.EditorTools
     /// <summary>
     /// Sade Airfix menüsü (3 komut):
     ///  1. Ana Menü Sahnesini Kur      → MainMenuWorkbench.unity'yi sıfırdan üretir (maketçi çalışma masası).
-    ///  2. Savaş Sahnesini Güncelle    → banyo kapısı kasaya oturur, kütüphane kulpu, duraklat menüsü, uçak boyası.
+    ///  2. Savaş Sahnesini Güncelle    → perde collider'ları kapanır, çalışma odası kapı kulpu serbest kenara, duraklat menüsü, uçak boyası (banyoya dokunmaz).
     ///  3. Paket Materyallerini URP'ye Dönüştür (ThirdPartyMaterialConverter).
     /// Her iki sahne komutu Build Settings'i de günceller: 0 = MainMenuWorkbench, 1 = VictorianAirfixBattle.
     /// </summary>
@@ -526,7 +526,10 @@ namespace AirfixDogfighter.EditorTools
             Undo.SetCurrentGroupName("Airfix Savaş Sahnesini Güncelle");
             int undoGroup = Undo.GetCurrentGroup();
 
-            string doors = FixBattleDoors(scene);
+            // Yalnızca perde collider'ları kapatılır. Banyo tavanına (Airfix_BathroomCeiling), açık banyo geçişine, duvarlara,
+            // Wing_Library'ye ve uçuşa dokunulmaz (eski FixBattleDoors ve banyo adımları çağrılmaz).
+            string doors = "\n  Perde çarpışma kutuları: " + DisableCurtainColliders(scene);
+            doors += "\n  Çalışma odası kapı kulpu: " + FlipLibraryHandleToFreeEdge(scene);
             string pause = EnsurePauseMenu(scene);
             string paint = EnsurePlayerPaint(scene);
 
@@ -536,6 +539,394 @@ namespace AirfixDogfighter.EditorTools
             string build = RegisterBuildScenes();
             Debug.Log("[Airfix] Savaş sahnesi güncellendi:" + doors + "\n  Duraklat: " + pause + "\n  Uçak boyası: " + paint + "\n  " + build +
                       "\n" + (saved ? "Kaydedildi: " + TargetScenePath : "KAYDEDİLEMEDİ: " + TargetScenePath));
+        }
+
+        // ---------------------------------------------------------------- Banyo: kapısız giriş + sabit boyutlu tavan
+
+        private const string BathroomWing = "Wing_Bathroom";
+        private const string BathroomCeilingName = "Airfix_BathroomCeiling";
+        private const string BathroomCeilingLightName = "Airfix_BathroomCeilingLight";
+        private const float ThresholdRadius = 8f;
+
+        /// <summary>Banyo giriş eşiği: merkez (eşik ortası, zemin kotunda), geçiş ekseni, teğet yarı genişlik, zemin/lento, banyo yönü.</summary>
+        private struct BathroomThreshold
+        {
+            public Vector3 Center;
+            public bool AlongX;        // geçiş ekseni X mi (değilse Z)
+            public float IntoRoom;     // salondan banyoya geçiş ekseninde işaret (+1 / −1)
+            public float RoomFace;     // banyonun salona bakan yüzünün eksen koordinatı (tavan bunu aşmaz)
+            public float HalfWidth, Floor, Top;
+        }
+
+        /// <summary>
+        /// Eşik önce Wing_Bathroom_ExitSeal'den (giriş boşluğu) okunur; okunamazsa silinmeden önceki Wing_Bathroom_DoorHinge kanadının
+        /// sınırından (kanat = kapı boşluğu) çıkarılır. İkisi de yoksa false.
+        /// </summary>
+        private static bool TryGetBathroomThreshold(Scene scene, out BathroomThreshold th, out string info)
+        {
+            th = default;
+            GameObject wingsGo = FindSceneRoot(scene, WingsRootName);
+            Transform wing = wingsGo != null ? wingsGo.transform.Find(BathroomWing) : null;
+            if (wing == null)
+            {
+                info = BathroomWing + " yok — giriş adımı atlandı";
+                return false;
+            }
+
+            if (TryGetEntrance(wing, wingsGo.transform.Find(BathroomWing + "_ExitSeal"), out Entrance e))
+            {
+                float mansionFace = e.WingFace - e.Sign * (WingSillGap + ReadEntranceGap(wing, out _));
+                th = new BathroomThreshold
+                {
+                    Center = EntrancePoint(e, (mansionFace + e.WingFace) * 0.5f, e.Pass, e.Floor),
+                    AlongX = e.AlongX,
+                    IntoRoom = e.Sign,
+                    RoomFace = e.WingFace,
+                    HalfWidth = e.HalfWidth,
+                    Floor = e.Floor,
+                    Top = e.Top
+                };
+                info = "eşik ExitSeal'den";
+                return true;
+            }
+
+            GameObject hinge = FindDeepNamed(scene, BathroomWing + "_DoorHinge");
+            if (hinge != null && TryGetRendererBounds(hinge.transform, out Bounds hb))
+            {
+                bool alongX = hb.size.x < hb.size.z;   // kanadın ince ekseni = geçiş ekseni
+                int axis = alongX ? 0 : 2, tan = alongX ? 2 : 0;
+                Vector3 roomCenter = TryGetCoreBounds(wing, out Bounds core) ? core.center : wing.position;
+                float into = roomCenter[axis] - hb.center[axis] >= 0f ? 1f : -1f;
+                th = new BathroomThreshold
+                {
+                    Center = new Vector3(hb.center.x, hb.min.y, hb.center.z),
+                    AlongX = alongX,
+                    IntoRoom = into,
+                    RoomFace = hb.center[axis] + into * hb.extents[axis],
+                    HalfWidth = hb.extents[tan],
+                    Floor = hb.min.y,
+                    Top = hb.max.y
+                };
+                info = "eşik kapı kanadından (ExitSeal okunamadı)";
+                return true;
+            }
+            info = "giriş eşiği bulunamadı (ExitSeal ve DoorHinge yok) — giriş adımı atlandı";
+            return false;
+        }
+
+        private static GameObject FindDeepNamed(Scene scene, string name)
+        {
+            foreach (GameObject root in scene.GetRootGameObjects())
+            {
+                foreach (Transform t in root.GetComponentsInChildren<Transform>(true))
+                {
+                    if (t.name == name) return t.gameObject;
+                }
+            }
+            return null;
+        }
+
+        /// <summary>Sahnenin her yerindeki (pasifler dahil) Wing_Bathroom_DoorHinge ve Wing_Bathroom_Switch objelerini siler.</summary>
+        private static string RemoveBathroomDoorAndSwitch(Scene scene)
+        {
+            string[] names = { BathroomWing + "_DoorHinge", BathroomWing + "_Switch" };
+            var doomed = new List<GameObject>();
+            foreach (GameObject root in scene.GetRootGameObjects())
+            {
+                foreach (Transform t in root.GetComponentsInChildren<Transform>(true))
+                {
+                    if (System.Array.IndexOf(names, t.name) < 0) continue;
+                    bool inside = false;
+                    for (int i = 0; i < doomed.Count && !inside; i++) inside = t.IsChildOf(doomed[i].transform);
+                    if (!inside) doomed.Add(t.gameObject);
+                }
+            }
+            if (doomed.Count == 0) return "sahnede yok (zaten silinmiş)";
+            var removed = new List<string>();
+            foreach (GameObject go in doomed)
+            {
+                removed.Add(go.name);
+                Undo.DestroyObjectImmediate(go);
+            }
+            return "silindi: " + string.Join(", ", removed);
+        }
+
+        /// <summary>
+        /// Eşik merkezi etrafında 8 birim yarıçaptaki aktif collider'ları tarar; şu koşulların hepsini sağlayan BoxCollider/MeshCollider'ları
+        /// kapatır (enabled = false): görünmez (kendisinde ve alt objelerinde açık Renderer yok), trigger/Rigidbody değil, zeminden yüksek
+        /// (üstü zemin + 0.5'ten yukarıda) ve kapı boşluğunu yatayda kesiyor (geçiş hattını, yani boşluğun genişliği × zemin+0.5..lento
+        /// kesitini salon–banyo ekseninde 8 birim içinde kesiyor). Wing_Library atlanır; hiçbir obje gizlenmez/silinmez/taşınmaz.
+        /// </summary>
+        private static string DisableBathroomThresholdBlockers(Scene scene, BathroomThreshold th)
+        {
+            GameObject wingsGo = FindSceneRoot(scene, WingsRootName);
+            Transform library = wingsGo != null ? wingsGo.transform.Find("Wing_Library") : null;
+            int axis = th.AlongX ? 0 : 2, tan = th.AlongX ? 2 : 0;
+
+            // Geçiş kesiti: boşluğun genişliği (pervazlardan 0.3 içeride) × zemin+0.5..lento−0.3, eksende ±8
+            Vector3 lo = th.Center, hi = th.Center;
+            lo[axis] -= ThresholdRadius; hi[axis] += ThresholdRadius;
+            lo[tan] -= Mathf.Max(0.5f, th.HalfWidth - 0.3f); hi[tan] += Mathf.Max(0.5f, th.HalfWidth - 0.3f);
+            lo.y = th.Floor + 0.5f;
+            hi.y = Mathf.Max(lo.y + 1f, th.Top - 0.3f);
+            var passage = new Bounds((lo + hi) * 0.5f, hi - lo);
+            Vector3 sphereCenter = th.Center + Vector3.up * Mathf.Min(ThresholdRadius * 0.5f, (th.Top - th.Floor) * 0.5f);
+
+            var disabled = new List<string>();
+            int visible = 0;
+            foreach (Collider c in Physics.OverlapSphere(sphereCenter, ThresholdRadius, ~0, QueryTriggerInteraction.Ignore))
+            {
+                if (!c.enabled || c.isTrigger || c.attachedRigidbody != null) continue;
+                if (!(c is BoxCollider) && !(c is MeshCollider)) continue;
+                Transform t = c.transform;
+                if ((library != null && t.IsChildOf(library)) || t.name.StartsWith("Wing_Library", System.StringComparison.Ordinal)) continue;
+
+                Bounds b = c.bounds;
+                if (b.max.y <= th.Floor + 0.5f) continue;   // zemin / eşik basamağı
+                if (!passage.Intersects(b)) continue;       // geçiş hattını kesmiyor (yan duvar, lento üstü vb.)
+                if (HasVisibleRenderer(t))
+                {
+                    visible++;                               // görünür parça: dokunulmaz
+                    continue;
+                }
+                Undo.RecordObject(c, "Disable Bathroom Threshold Blocker");
+                c.enabled = false;
+                disabled.Add((t.parent != null ? t.parent.name + "/" : "") + t.name + " (" + c.GetType().Name + ")");
+            }
+
+            var sb = new System.Text.StringBuilder();
+            sb.Append("kapatılan görünmez engel: ").Append(disabled.Count);
+            for (int i = 0; i < disabled.Count && i < 10; i++) sb.Append(i == 0 ? " (" : ", ").Append(disabled[i]);
+            if (disabled.Count > 0) sb.Append(disabled.Count > 10 ? ", …)" : ")");
+            if (visible > 0) sb.Append("; geçişi kesen görünür parça (dokunulmadı): ").Append(visible);
+            return sb.ToString();
+        }
+
+        private static readonly string[] WallpaperWords = { "wallpaper", "wall_paper", "wall paper", "duvarkagidi", "duvar kağıdı", "paper" };
+        private static readonly string[] WallWords = { "wall", "duvar" };
+
+        /// <summary>
+        /// Banyo tavanı: Wing_Bathroom içindeki duvar kağıdı mesh'lerinin (adı ya da materyal/doku adı "wallpaper/paper" içeren
+        /// dikey parçalar; yoksa adı "wall" içeren dikey parçalar; o da yoksa yüksek-ince-geniş dikey parçalar) en üst Y kotu bulunur.
+        /// Alt yüzü tam bu kotta, Wing_Bathroom'un X-Z sınırını örten 0.5 kalın koyu ahşap Cube (Airfix_BathroomCeiling, BoxCollider'lı)
+        /// konur. Salona taşmaz: eşik biliniyorsa salona bakan kenar banyonun giriş yüzünde kesilir. Altına (0.3 m) yumuşak, sıcak,
+        /// gölgesiz Point Light. Önceki tavan/ışık önce silinir (ölçüme katılmasın); oda taşınmaz, duvar gizlenmez.
+        /// </summary>
+        private static string PlaceBathroomCeiling(Scene scene, BathroomThreshold? th)
+        {
+            GameObject wingsGo = FindSceneRoot(scene, WingsRootName);
+            Transform wing = wingsGo != null ? wingsGo.transform.Find(BathroomWing) : null;
+            if (wing == null) return BathroomWing + " yok — atlandı";
+
+            Transform old;
+            while ((old = wing.Find(BathroomCeilingName)) != null) Undo.DestroyObjectImmediate(old.gameObject);
+            while ((old = wing.Find(BathroomCeilingLightName)) != null) Undo.DestroyObjectImmediate(old.gameObject);
+            if (!TryGetCoreBounds(wing, out Bounds core)) return BathroomWing + " altında görünür mesh yok — atlandı";
+
+            // Y: duvar kağıdı → "wall" adlı dikey parçalar → yüksek-ince-geniş dikey parçalar
+            float wallTop = 0f;
+            int count = 0;
+            string source = null;
+            for (int pass = 0; pass < 3 && count == 0; pass++)
+            {
+                foreach (MeshRenderer r in wing.GetComponentsInChildren<MeshRenderer>(false))
+                {
+                    if (!r.enabled) continue;
+                    Bounds rb = r.bounds;
+                    float thin = Mathf.Min(rb.size.x, rb.size.z), wide = Mathf.Max(rb.size.x, rb.size.z);
+                    if (rb.size.y < 5f || rb.size.y < thin * 2f || wide > MaxCoreExtent) continue;   // dikey parça
+                    bool match = pass == 0 ? IsWallpaper(r)
+                               : pass == 1 ? NameHas(r.transform, WallWords) && !NameHas(r.transform, FrameExcludeWords)
+                               : rb.size.y >= Mathf.Max(15f, core.size.y * 0.4f) && thin <= 3f && wide >= 5f;
+                    if (!match) continue;
+                    wallTop = count++ == 0 ? rb.max.y : Mathf.Max(wallTop, rb.max.y);
+                }
+                if (count > 0) source = pass == 0 ? "duvar kağıdı mesh'i" : pass == 1 ? "'wall' adlı dikey parça" : "yüksek dikey parça";
+            }
+            if (count == 0)
+            {
+                wallTop = core.max.y;
+                source = "duvar bulunamadı → oda sınırının üstü";
+            }
+
+            // X-Z: Wing_Bathroom sınırı; salona bakan kenar giriş yüzünde kesilir
+            Vector3 min = new Vector3(core.min.x, wallTop, core.min.z);
+            Vector3 max = new Vector3(core.max.x, wallTop + 0.5f, core.max.z);
+            string clamp = "";
+            if (th.HasValue)
+            {
+                BathroomThreshold t = th.Value;
+                int axis = t.AlongX ? 0 : 2;
+                if (t.IntoRoom > 0f && min[axis] < t.RoomFace)
+                {
+                    clamp = "; salon tarafı " + ((t.RoomFace - min[axis]) / ToyScale).ToString("0.00") + " m kırpıldı";
+                    min[axis] = t.RoomFace;
+                }
+                else if (t.IntoRoom < 0f && max[axis] > t.RoomFace)
+                {
+                    clamp = "; salon tarafı " + ((max[axis] - t.RoomFace) / ToyScale).ToString("0.00") + " m kırpıldı";
+                    max[axis] = t.RoomFace;
+                }
+            }
+            if (max.x - min.x < 1f || max.z - min.z < 1f) return "kırpma sonrası tavan alanı kalmadı — konmadı";
+
+            Material wood = Mat("Airfix_ThresholdWood", new Color(0.16f, 0.09f, 0.05f), 0.35f);
+            GameObject ceiling = BoxMinMax(wing, BathroomCeilingName, min, max, wood, false, false);   // statik değil: gerçek zamanlı ışıkla aydınlanır
+            Undo.RegisterCreatedObjectUndo(ceiling, "Create Bathroom Ceiling");
+
+            var lightGo = new GameObject(BathroomCeilingLightName);
+            Undo.RegisterCreatedObjectUndo(lightGo, "Create Bathroom Ceiling Light");
+            lightGo.transform.SetParent(wing, true);
+            lightGo.transform.position = new Vector3((min.x + max.x) * 0.5f, wallTop - 3f, (min.z + max.z) * 0.5f);
+            var light = lightGo.AddComponent<Light>();
+            light.type = LightType.Point;
+            light.color = new Color(1f, 0.86f, 0.68f);
+            light.intensity = 12f;
+            light.range = Mathf.Max(40f, Mathf.Max(max.x - min.x, max.z - min.z) * 0.75f);
+            light.shadows = LightShadows.None;   // mobil: gölge hesaplamaz
+            light.lightmapBakeType = LightmapBakeType.Realtime;
+
+            return ((max.x - min.x) / ToyScale).ToString("0.00") + "×" + ((max.z - min.z) / ToyScale).ToString("0.00") +
+                   " m, 0.5 kalın koyu ahşap Cube (BoxCollider), alt yüzü y=" + wallTop.ToString("0.00") + " (" + count + " " + source + " üst kotu)" +
+                   clamp + "; altında sıcak Point Light";
+        }
+
+        private static bool IsWallpaper(Renderer r)
+        {
+            if (NameHas(r.transform, WallpaperWords)) return true;
+            foreach (Material m in r.sharedMaterials)
+            {
+                if (m == null) continue;
+                if (ContainsAny(m.name.ToLowerInvariant(), WallpaperWords)) return true;
+                Texture tex = m.HasProperty("_BaseMap") ? m.GetTexture("_BaseMap") : m.mainTexture;
+                if (tex != null && ContainsAny(tex.name.ToLowerInvariant(), WallpaperWords)) return true;
+            }
+            return false;
+        }
+
+        // ---------------------------------------------------------------- Perdelerin görünmez çarpışma kutuları
+
+        private static readonly string[] CurtainWords = { "curtain", "perde", "drape" };
+
+        /// <summary>
+        /// Sahnedeki perde objelerinin (adında curtain/perde/drape geçen objeler ve alt objeleri) BoxCollider/MeshCollider'larını
+        /// kapatır: perdenin görünen kumaşından geniş çarpışma kutusu masaların üstünden geçen uçağı durdurmasın. Perdeler görünür
+        /// kalır; Wing_Library içindekiler atlanır. Trigger'lara dokunulmaz.
+        /// </summary>
+        private static string DisableCurtainColliders(Scene scene)
+        {
+            GameObject wingsGo = FindSceneRoot(scene, WingsRootName);
+            Transform library = wingsGo != null ? wingsGo.transform.Find("Wing_Library") : null;
+            var done = new HashSet<Collider>();
+            var curtains = new List<string>();
+            int skippedLibrary = 0;
+            foreach (GameObject root in scene.GetRootGameObjects())
+            {
+                foreach (Transform t in root.GetComponentsInChildren<Transform>(true))
+                {
+                    if (!ContainsAny(t.name.ToLowerInvariant(), CurtainWords)) continue;
+                    if (library != null && t.IsChildOf(library))
+                    {
+                        skippedLibrary++;
+                        continue;
+                    }
+                    bool any = false;
+                    foreach (Collider c in t.GetComponentsInChildren<Collider>(true))
+                    {
+                        if (done.Contains(c) || !c.enabled || c.isTrigger || !(c is BoxCollider || c is MeshCollider)) continue;
+                        Undo.RecordObject(c, "Disable Curtain Collider");
+                        c.enabled = false;
+                        done.Add(c);
+                        any = true;
+                    }
+                    if (any) curtains.Add(t.name);
+                }
+            }
+            var sb = new System.Text.StringBuilder();
+            sb.Append(done.Count).Append(" collider kapatıldı, ").Append(curtains.Count).Append(" perde objesi");
+            for (int i = 0; i < curtains.Count && i < 10; i++) sb.Append(i == 0 ? " (" : ", ").Append(curtains[i]);
+            if (curtains.Count > 0) sb.Append(curtains.Count > 10 ? ", …)" : ")");
+            if (skippedLibrary > 0) sb.Append("; Wing_Library'deki ").Append(skippedLibrary).Append(" perde objesi atlandı");
+            return sb.ToString();
+        }
+
+        // ---------------------------------------------------------------- Çalışma odası kapı kulpu
+
+        /// <summary>
+        /// Wing_Library_DoorHinge altındaki kapı kanadı mesh objesini (adında "door" geçen, kasa olmayan, en büyük görünür mesh'li
+        /// obje; yoksa menteşenin ilk çocuğu) kendi yerel Y ekseninde 180° çevirir (localEulerAngles.y += 180) ve Renderer sınır
+        /// merkezini çevirmeden önceki merkeze geri taşır (aynı kasa açıklığında kalır). Menteşe objesi, anahtarın kayıtlı kapalı
+        /// duruşu, banyo, duvarlar ve diğer her şey değişmez.
+        /// Tekrar çalıştırınca kulp geri dönmesin diye:
+        ///  • Kulp parçası adından bulunursa (handle/knob/kulp…) yalnızca menteşe tarafındaysa çevrilir.
+        ///  • Bulunamazsa kanat altındaki "Airfix_HandleFlipped" işaretine bakılır; işaret yoksa bir kez çevrilir ve işaret eklenir.
+        /// </summary>
+        private static string FlipLibraryHandleToFreeEdge(Scene scene)
+        {
+            Transform hinge = null;
+            foreach (GameObject root in scene.GetRootGameObjects())
+            {
+                foreach (Transform t in root.GetComponentsInChildren<Transform>(true))
+                {
+                    if (t.name == "Wing_Library_DoorHinge") { hinge = t; break; }
+                }
+                if (hinge != null) break;
+            }
+            if (hinge == null) return "Wing_Library_DoorHinge yok — atlandı";
+            if (hinge.childCount == 0) return "menteşe altında kapı kanadı yok — atlandı";
+
+            // Kanat mesh objesi
+            Transform leaf = null;
+            float bestVolume = -1f;
+            foreach (Transform t in hinge.GetComponentsInChildren<Transform>(false))
+            {
+                string n = t.name.ToLowerInvariant();
+                if (t == hinge || !n.Contains("door") || ContainsAny(n, DoorFrameWords) || ContainsAny(n, HandleWords)) continue;
+                if (!TryGetRendererBounds(t, out Bounds tb)) continue;
+                float v = tb.size.x * tb.size.y * tb.size.z;
+                if (v <= bestVolume) continue;
+                bestVolume = v;
+                leaf = t;
+            }
+            if (leaf == null) leaf = hinge.GetChild(0);
+            if (!TryGetRendererBounds(leaf, out Bounds before)) return "'" + leaf.name + "' görünür mesh içermiyor — atlandı";
+
+            // Gerekli mi?
+            int tan = before.size.x >= before.size.z ? 0 : 2;   // kanadın geniş yatay ekseni
+            string why;
+            if (TryGetHandleBounds(hinge, out Bounds handle))
+            {
+                bool atHinge = Mathf.Abs(handle.center[tan] - hinge.position[tan]) < before.extents[tan];
+                if (!atHinge) return "kulp ('" + leaf.name + "') zaten serbest kenarda — çevrilmedi";
+                why = "kulp menteşe tarafındaydı";
+            }
+            else
+            {
+                foreach (Transform t in hinge.GetComponentsInChildren<Transform>(true))
+                {
+                    if (t.name == HandleFlipMarker) return "kulp parçası adından bulunamadı; kanat daha önce çevrilmiş (işaret var) — tekrar çevrilmedi";
+                }
+                why = "kulp parçası adından bulunamadı, işaret yok → bir kez çevrildi";
+            }
+
+            Undo.RecordObject(leaf, "Flip Library Door Leaf");
+            Vector3 euler = leaf.localEulerAngles;
+            euler.y += 180f;
+            leaf.localEulerAngles = euler;
+            TryGetRendererBounds(leaf, out Bounds after);
+            leaf.position += before.center - after.center;   // aynı kasa merkezine geri oturt
+
+            var marker = new GameObject(HandleFlipMarker) { tag = "EditorOnly" };
+            Undo.RegisterCreatedObjectUndo(marker, "Handle Flip Marker");
+            marker.transform.SetParent(leaf, false);
+
+            string result = "'" + leaf.name + "' yerel Y'de 180° çevrildi, kasa merkezine geri oturtuldu (" + why + ")";
+            if (TryGetHandleBounds(hinge, out Bounds h2))
+            {
+                bool stillAtHinge = Mathf.Abs(h2.center[tan] - hinge.position[tan]) < before.extents[tan];
+                result += stillAtHinge ? "; UYARI: kulp hâlâ menteşe tarafında görünüyor" : "; kulp artık serbest kenarda";
+            }
+            return result;
         }
 
         private static GameObject FindSceneRoot(Scene scene, string name)
