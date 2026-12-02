@@ -42902,6 +42902,8 @@ MonoBehaviour:
   _spacing: 4
   _approachDistance: 22
   _approachHeight: 7
+  _hangarDoorLocal: {x: -4.5, y: 0, z: 4}
+  _hangarInsideLocal: {x: -8.1, y: 0, z: 4}
 --- !u!1 &540674960
 GameObject:
   m_ObjectHideFlags: 0
@@ -82454,6 +82456,12 @@ MonoBehaviour:
   _accentColor: {r: 1, g: 0.78, b: 0.35, a: 1}
   _techColor: {r: 0.45, g: 0.85, b: 1, a: 1}
   _levelUpDuration: 3.2
+  _wantedPosition: {x: -430, y: -418}
+  _wantedStarSize: 44
+  _wantedStarSpacing: 50
+  _wantedOffColor: {r: 0.2, g: 0.2, b: 0.22, a: 0.85}
+  _wantedOnColor: {r: 1, g: 0.8, b: 0.22, a: 1}
+  _wantedBlinkColor: {r: 0.95, g: 0.18, b: 0.14, a: 1}
 --- !u!114 &970308128
 MonoBehaviour:
   m_ObjectHideFlags: 0

@@ -13,10 +13,50 @@ namespace AirfixDogfighter.AI
     {
         public static bool Peaceful { get; set; }
 
+        /// <summary>
+        /// Oyuncu bir düşman birimini vurdu (yalnızca oyuncu düşmana ateş eder). killed = bu vuruşla yok edildi, aircraft = uçak.
+        /// Serbest Uçuş aranma seviyesi (WantedSystem) dinler.
+        /// </summary>
+        public static event System.Action<bool, bool> PlayerHitEnemy;
+
+        /// <summary>Aranma: avcı uçakların (EnemyFighterAI hunting) oyuncuyu göremezken aradığı son bilinen konum.</summary>
+        public static Vector3 HuntPoint { get; set; }
+        /// <summary>Aranma: avcı uçakların uçabileceği tüm konak hacmi (oda devriye kutularının birleşimi).</summary>
+        public static Bounds HuntBounds { get; set; }
+
+        /// <summary>Katlar arası geçiş (merdiven boşluğu): avcı uçak hedefle farklı kattaysa önce kendi katındaki kapıya uçar.</summary>
+        public static bool HasStairGate { get; private set; }
+        public static Vector3 StairGateUpper { get; private set; }
+        public static Vector3 StairGateLower { get; private set; }
+        public static float FloorSplitY { get; private set; }
+
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ResetStatics()
         {
             Peaceful = false;
+            PlayerHitEnemy = null;
+            HuntPoint = Vector3.zero;
+            HuntBounds = default;
+            HasStairGate = false;
+        }
+
+        public static void SetStairGate(Vector3 upper, Vector3 lower, float floorSplitY)
+        {
+            HasStairGate = true;
+            StairGateUpper = upper;
+            StairGateLower = lower;
+            FloorSplitY = floorSplitY;
+        }
+
+        /// <summary>İki nokta aynı katta mı (merdiven kapısı tanımlı değilse hep true).</summary>
+        public static bool SameFloor(Vector3 a, Vector3 b)
+        {
+            return !HasStairGate || (a.y > FloorSplitY) == (b.y > FloorSplitY);
+        }
+
+        public static void ReportPlayerHit(bool killed, bool aircraft)
+        {
+            PlayerHitEnemy?.Invoke(killed, aircraft);
         }
     }
 
@@ -160,9 +200,11 @@ namespace AirfixDogfighter.AI
             if (Health <= 0f)
             {
                 Kill();
+                EnemyRules.ReportPlayerHit(true, false);
                 return;
             }
 
+            EnemyRules.ReportPlayerHit(false, false);
             _flashTimer = 0.07f;
             SetFlash(true);
         }

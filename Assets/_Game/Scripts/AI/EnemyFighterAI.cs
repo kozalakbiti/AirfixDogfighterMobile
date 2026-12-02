@@ -62,7 +62,10 @@ namespace AirfixDogfighter.AI
     public sealed class EnemyFighterAI : MonoBehaviour, ITargetable
     {
         // Parked … Climbout: yalnızca hava üssüne bağlı uçaklar (_airbase) — park, taksi, kalkış koşusu, yaklaşma/iniş, tırmanış
-        private enum State { Patrol, Attack, Falling, Dead, Parked, Taxi, TakeoffRoll, Approach, Landing, Climbout }
+        // TaxiIn / Hangar: yalnızca Serbest Uçuş filosu (JoinFleet) — inişten sonra park yerine / hangara taksi, hangarda gizli bekleme
+        private enum State { Patrol, Attack, Falling, Dead, Parked, Taxi, TakeoffRoll, Approach, Landing, Climbout, TaxiIn, Hangar }
+
+        private const int MaxTaxiPoints = 3;
 
         private const int RaycastBufferSize = 8;
 
@@ -224,6 +227,17 @@ namespace AirfixDogfighter.AI
         private int _routeIndex = -1;
         private int _routeDirection = 1;
 
+        // Serbest Uçuş filosu (WantedSystem): yerde emir bekler, aranma seviyesinde kalkıp avlar, arama bitince iner
+        private bool _fleetMode;
+        private bool _launchOrdered;
+        private bool _hunting;
+        private bool _returning;
+        private int _slot = -1;
+        private readonly Vector3[] _taxiPath = new Vector3[MaxTaxiPoints];
+        private int _taxiCount;
+        private int _taxiLeg;
+        private bool _crossingFloors;
+
         private float _health;
         private float _respawnTimer;
         private float _flashTimer;
@@ -241,6 +255,17 @@ namespace AirfixDogfighter.AI
         public float Health => _health;
         public Vector3 AimPoint => _transform.position;
         public Vector3 Velocity => IsAlive ? _forward * _speed : Vector3.zero;
+
+        /// <summary>Filo: aranma için kalkış emri almış / avlayan (canlı) uçak.</summary>
+        public bool IsHunting => _hunting && IsAlive;
+        /// <summary>Filo: havada avlayan uçak (devriye / saldırı evresinde).</summary>
+        public bool IsAirborneHunter => _hunting && (_state == State.Patrol || _state == State.Attack);
+        /// <summary>Filo: yerde (park yerinde ya da hangarda) emir bekleyen uçak.</summary>
+        public bool IsGroundReady => _fleetMode && !_hunting && (_state == State.Parked || _state == State.Hangar);
+        public bool IsParked => _state == State.Parked;
+        public Vector3 Position => _rb.position;
+        public bool HasAirbase => _airbase != null;
+        public bool IsFleet => _fleetMode;
 
         // ---------------------------------------------------------------- Yaşam döngüsü
 
@@ -303,14 +328,18 @@ namespace AirfixDogfighter.AI
         private void OnEnable()
         {
             Enemies.Add(this);
-            if (IsAlive) Register();
+            if (IsAlive && _state != State.Hangar) Register();
         }
 
         private void OnDisable()
         {
             Enemies.Remove(this);
             Unregister();
-            if (_airbase != null) _airbase.Release(this);
+            if (_airbase != null)
+            {
+                _airbase.Release(this);
+                ReleaseSlot();
+            }
         }
 
         private void OnDestroy()
@@ -339,6 +368,8 @@ namespace AirfixDogfighter.AI
                 case State.TakeoffRoll:
                 case State.Landing:
                 case State.Climbout:
+                case State.TaxiIn:
+                case State.Hangar:
                     TickAirfield(dt);
                     break;
                 case State.Falling:
@@ -358,9 +389,196 @@ namespace AirfixDogfighter.AI
             _phaseTimer = Random.Range(0.5f, 2f);   // aynı karede hepsi kilit istemesin
         }
 
+        // ---------------------------------------------------------------- Serbest Uçuş filosu (WantedSystem)
+
+        /// <summary>
+        /// Serbest Uçuş filosuna katılır: hava üssüne bağlı değilse (oda uçakları) üsse bağlanır ve hangarda gizli başlar;
+        /// üssün kendi uçakları park yerlerini kaydeder. Kalkış yalnızca OrderLaunch ile; devriye kutusu / rota şablondan.
+        /// Yalnızca kurulumda bir kez çağrılır.
+        /// </summary>
+        public void JoinFleet(EnemyAirbase airbase, EnemyFighterAI template)
+        {
+            if (airbase == null || _fleetMode) return;
+            bool native = _airbase == airbase;
+            _fleetMode = true;
+            _hunting = false;
+            _returning = false;
+            _launchOrdered = false;
+
+            if (template != null && template != this)
+            {
+                _patrolRoute = template._patrolRoute;
+                _patrolCenter = template._patrolCenter;
+                _patrolExtents = template._patrolExtents;
+            }
+            _routeIndex = -1;
+
+            if (native)
+            {
+                _slot = airbase.RegisterSlot(_spawnPosition, _spawnRotation, this);
+                if (_slot >= 0)
+                {
+                    if (_state != State.Parked)
+                    {
+                        _airbase.Release(this);
+                        PlaceOnGround(_spawnPosition, _spawnRotation * Vector3.forward);
+                    }
+                    EnterParked();
+                    return;
+                }
+            }
+            else
+            {
+                _airbase = airbase;
+                _groundOffset = ComputeGroundOffset();
+            }
+            EnterHangar();
+        }
+
+        /// <summary>Aranma: yerdeyse sırası gelince kalkar (park yerinden ya da hangardan), havadaysa avlamaya döner.</summary>
+        public void OrderLaunch()
+        {
+            if (!_fleetMode || !IsAlive) return;
+            _hunting = true;
+            _returning = false;
+            switch (_state)
+            {
+                case State.Parked:
+                case State.Hangar:
+                case State.TaxiIn:   // park yerine / hangara varınca kalkar
+                    _launchOrdered = true;
+                    _phaseTimer = Random.Range(0.1f, 0.6f);
+                    break;
+                case State.Approach:
+                    _state = State.Patrol;
+                    PickWaypoint();
+                    break;
+            }
+        }
+
+        /// <summary>Arama bitti: havadakiler saldırıyı bırakıp üsse iner, pist başındakiler park yerine / hangara döner.</summary>
+        public void Recall()
+        {
+            if (!_fleetMode) return;
+            _hunting = false;
+            _launchOrdered = false;
+            switch (_state)
+            {
+                case State.Patrol:
+                case State.Attack:
+                    _state = State.Patrol;
+                    _breakingOff = false;
+                    _burstActive = false;
+                    _returning = true;
+                    _circuitTimer = Random.Range(0.5f, 6f);   // hepsi aynı anda piste yönelmesin
+                    PickWaypoint();
+                    break;
+                case State.Approach:
+                case State.Landing:
+                case State.TakeoffRoll:
+                case State.Climbout:
+                    _returning = true;
+                    break;
+                case State.Taxi:
+                    StartTaxiIn(_rb.position);
+                    break;
+            }
+        }
+
+        private float ComputeGroundOffset()
+        {
+            float bottom = float.MaxValue;
+            for (int i = 0; i < _renderers.Length; i++)
+            {
+                if (_renderers[i] is ParticleSystemRenderer || !_renderers[i].enabled) continue;
+                bottom = Mathf.Min(bottom, _renderers[i].bounds.min.y);
+            }
+            return bottom < float.MaxValue ? Mathf.Max(0.2f, _transform.position.y - bottom + 0.02f) : 0.6f;
+        }
+
+        private void PlaceOnGround(Vector3 position, Vector3 forward)
+        {
+            position.y = _airbase.SurfaceY + _groundOffset;
+            _forward = Flatten(forward).sqrMagnitude > 0.0001f ? Flatten(forward).normalized : _airbase.Direction;
+            Quaternion rotation = Quaternion.LookRotation(_forward, Vector3.up);
+            _rb.position = position;
+            _rb.rotation = rotation;
+            _transform.SetPositionAndRotation(position, rotation);
+        }
+
+        /// <summary>Hangarın içinde gizli bekleme: görünmez, vurulamaz, radarda / hedef listesinde yok.</summary>
+        private void EnterHangar()
+        {
+            ReleaseSlot();
+            _airbase.Release(this);
+            _state = State.Hangar;
+            _speed = 0f;
+            _bank = 0f;
+            _breakingOff = false;
+            _burstActive = false;
+            _returning = false;
+            PlaceOnGround(_airbase.HangarInside, _airbase.HangarDoor - _airbase.HangarInside);
+            _smoke.Clear();
+            SetPartsVisible(false);
+            Unregister();
+        }
+
+        private void ReleaseSlot()
+        {
+            if (_slot < 0 || _airbase == null) return;
+            _airbase.ReleaseSlot(_slot, this);
+            _slot = -1;
+        }
+
+        /// <summary>İnişten sonra (ya da kalkıştan vazgeçince): boş park yeri varsa oraya, yoksa hangara taksi.</summary>
+        private void StartTaxiIn(Vector3 position)
+        {
+            _state = State.TaxiIn;
+            _returning = false;
+            _taxiLeg = 0;
+            if (_airbase.TryClaimSlot(this, out _slot))
+            {
+                _airbase.GetSlot(_slot, out Vector3 slotPosition, out _);
+                _taxiPath[0] = _airbase.ProjectOnAxis(slotPosition);
+                _taxiPath[1] = slotPosition;
+                _taxiCount = 2;
+            }
+            else
+            {
+                Vector3 door = _airbase.HangarDoor;
+                _taxiPath[0] = _airbase.ProjectOnAxis(door);
+                _taxiPath[1] = door;
+                _taxiPath[2] = _airbase.HangarInside;
+                _taxiCount = 3;
+            }
+            if (Vector3.Distance(Flatten(position), Flatten(_taxiPath[0])) < 0.3f) _taxiLeg = 1;
+        }
+
+        /// <summary>Taksi yolunu izler (önce o yöne dön, sonra yuvarlan); son noktaya varınca true.</summary>
+        private bool TaxiStep(ref Vector3 position, float dt)
+        {
+            float taxiSpeed = _hunting ? _taxiSpeed * 1.6f : _taxiSpeed;
+            while (_taxiLeg < _taxiCount)
+            {
+                Vector3 to = _taxiPath[_taxiLeg] - position;
+                to.y = 0f;
+                if (to.sqrMagnitude > 0.09f)
+                {
+                    Vector3 heading = to.normalized;
+                    _forward = Vector3.RotateTowards(Flatten(_forward).normalized, heading, 120f * Mathf.Deg2Rad * dt, 0f);
+                    bool facing = Vector3.Angle(_forward, heading) < 25f;
+                    _speed = Mathf.MoveTowards(_speed, facing ? taxiSpeed : 0.5f, _acceleration * dt);
+                    position += _forward * Mathf.Min(_speed * dt, to.magnitude);
+                    return false;
+                }
+                _taxiLeg++;
+            }
+            return true;
+        }
+
         private void TickCircuitTimer(float dt)
         {
-            if (_airbase == null) return;
+            if (_airbase == null || _hunting) return;   // avcı uçak tur atmaz
             _circuitTimer -= dt;
             if (_circuitTimer > 0f) return;
 
@@ -380,7 +598,7 @@ namespace AirfixDogfighter.AI
                 return;
             }
             _state = State.Patrol;
-            _circuitTimer = 10f;
+            _circuitTimer = _returning ? Random.Range(3f, 5f) : 10f;
             PickWaypoint();
         }
 
@@ -393,10 +611,72 @@ namespace AirfixDogfighter.AI
             switch (_state)
             {
                 case State.Parked:
+                    if (_fleetMode && !_launchOrdered) break;   // Serbest Uçuş: aranma emri gelene kadar park halinde
                     _phaseTimer -= dt;
-                    if (_phaseTimer <= 0f && _airbase.TryAcquire(this)) _state = State.Taxi;
+                    if (_phaseTimer <= 0f && _airbase.TryAcquire(this))
+                    {
+                        _state = State.Taxi;
+                        if (_fleetMode)
+                        {
+                            // Pist eksenine dik çık (komşu park yerlerinin içinden geçmez), oradan doğrudan kalkış koşusu
+                            _launchOrdered = false;
+                            ReleaseSlot();
+                            _taxiPath[0] = _airbase.ProjectOnAxis(position);
+                            _taxiCount = 1;
+                            _taxiLeg = 0;
+                        }
+                    }
                     else if (_phaseTimer <= 0f) _phaseTimer = 0.5f;
                     break;
+
+                case State.Hangar:
+                    // Gizli: hareket yok. Park yerindekiler gibi 0.5 sn'de bir kilit ister (pisti her karede kapmasın)
+                    if (!_launchOrdered) return;
+                    _phaseTimer -= dt;
+                    if (_phaseTimer > 0f) return;
+                    if (!_airbase.TryAcquire(this))
+                    {
+                        _phaseTimer = 0.5f;
+                        return;
+                    }
+                    // Hangar kapısından çıkıp pist eksenine, oradan doğrudan kalkış koşusu
+                    _launchOrdered = false;
+                    SetPartsVisible(true);
+                    Register();
+                    _taxiPath[0] = _airbase.HangarDoor;
+                    _taxiPath[1] = _airbase.ProjectOnAxis(_taxiPath[0]);
+                    _taxiCount = 2;
+                    _taxiLeg = 0;
+                    _state = State.Taxi;
+                    break;
+
+                case State.TaxiIn:
+                {
+                    if (_taxiLeg >= 1) _airbase.Release(this);   // pist ekseninden çıktı: pist boş
+                    if (!TaxiStep(ref position, dt))
+                    {
+                        position.y = groundY;
+                        break;
+                    }
+                    _speed = 0f;
+                    _airbase.Release(this);
+                    if (_slot < 0)
+                    {
+                        EnterHangar();   // hangara girdi: gizlenir (konumu kendisi yerleştirir)
+                        return;
+                    }
+                    _airbase.GetSlot(_slot, out _, out Quaternion slotRotation);
+                    Vector3 slotForward = slotRotation * Vector3.forward;
+                    _forward = Vector3.RotateTowards(Flatten(_forward).normalized, slotForward, 120f * Mathf.Deg2Rad * dt, 0f);
+                    if (Vector3.Angle(_forward, slotForward) < 1f)
+                    {
+                        _forward = slotForward;
+                        _state = State.Parked;
+                        _phaseTimer = Random.Range(0.2f, 0.8f);
+                    }
+                    position.y = groundY;
+                    break;
+                }
 
                 case State.Taxi:
                 {
@@ -404,14 +684,23 @@ namespace AirfixDogfighter.AI
                     hold.y = groundY;
                     Vector3 to = hold - position;
                     to.y = 0f;
-                    if (to.sqrMagnitude > 0.09f)
+                    bool rolling = _fleetMode ? !TaxiStep(ref position, dt) : to.sqrMagnitude > 0.09f;
+                    if (_fleetMode && !rolling && !_hunting)
                     {
-                        // Pist başına yuvarlan (önce o yöne dön, sonra ilerle)
-                        Vector3 heading = to.normalized;
-                        _forward = Vector3.RotateTowards(Flatten(_forward).normalized, heading, 120f * Mathf.Deg2Rad * dt, 0f);
-                        bool facing = Vector3.Angle(_forward, heading) < 25f;
-                        _speed = Mathf.MoveTowards(_speed, facing ? _taxiSpeed : 0.5f, _acceleration * dt);
-                        position += _forward * Mathf.Min(_speed * dt, to.magnitude);
+                        // Pist başına varmadan arama bitti: geri dön
+                        StartTaxiIn(position);
+                    }
+                    else if (rolling)
+                    {
+                        if (!_fleetMode)
+                        {
+                            // Pist başına yuvarlan (önce o yöne dön, sonra ilerle)
+                            Vector3 heading = to.normalized;
+                            _forward = Vector3.RotateTowards(Flatten(_forward).normalized, heading, 120f * Mathf.Deg2Rad * dt, 0f);
+                            bool facing = Vector3.Angle(_forward, heading) < 25f;
+                            _speed = Mathf.MoveTowards(_speed, facing ? _taxiSpeed : 0.5f, _acceleration * dt);
+                            position += _forward * Mathf.Min(_speed * dt, to.magnitude);
+                        }
                     }
                     else
                     {
@@ -451,7 +740,7 @@ namespace AirfixDogfighter.AI
                     if (position.y >= groundY + _climbOutHeight)
                     {
                         _state = State.Patrol;
-                        _circuitTimer = _circuitInterval;
+                        _circuitTimer = _returning ? Random.Range(1f, 3f) : _circuitInterval;   // arama bittiyse hemen iniş turuna
                         PickWaypoint();
                     }
                     break;
@@ -482,6 +771,18 @@ namespace AirfixDogfighter.AI
         {
             Vector3 touchdown = _airbase.Threshold + runwayDir * 4f;
             touchdown.y = groundY;
+
+            if (_touched && _fleetMode && _returning)
+            {
+                // Tam duruşlu iniş (arama bitti): yavaşla, taksi hızına inince park yerine / hangara
+                _forward = runwayDir;
+                _speed = Mathf.MoveTowards(_speed, 0f, _acceleration * 0.8f * dt);
+                position += _forward * (_speed * dt);
+                position.y = groundY;
+                float rolled = Vector3.Dot(position - _airbase.Threshold, runwayDir);
+                if (_speed <= _taxiSpeed || rolled >= _airbase.RunwayLength * 0.85f) StartTaxiIn(position);
+                return;
+            }
 
             if (_touched)
             {
@@ -559,24 +860,30 @@ namespace AirfixDogfighter.AI
 
         private void UpdateState()
         {
-            if (!PlayerAvailable || EnemyRules.Peaceful)   // Serbest Uçuş: yalnızca sakin devriye, takip / saldırı yok
+            // Serbest Uçuş: barışta / üsse dönerken yalnızca sakin devriye, takip / saldırı yok
+            if (!PlayerAvailable || EnemyRules.Peaceful || _returning || (_fleetMode && !_hunting))
             {
                 _state = State.Patrol;
                 return;
             }
 
             float distanceSqr = (_playerTransform.position - _rb.position).sqrMagnitude;
-            if (_state == State.Patrol && distanceSqr < _detectRange * _detectRange)
+            // Avcı: başka kattaki oyuncuya döşemenin içinden dalmaz, merdiven boşluğundan dolaşır (PickWaypoint)
+            bool reachable = !_hunting || EnemyRules.SameFloor(_rb.position, _playerTransform.position);
+            if (_state == State.Patrol && reachable && distanceSqr < _detectRange * _detectRange)
             {
                 _state = State.Attack;
             }
-            else if (_state == State.Attack && distanceSqr > _loseRange * _loseRange)
+            else if (_state == State.Attack && (distanceSqr > _loseRange * _loseRange || !reachable))
             {
                 _state = State.Patrol;
                 _breakingOff = false;
                 PickWaypoint();
             }
         }
+
+        /// <summary>Devriye kutusu (WantedSystem: avcıların uçabileceği konak hacmi bunların birleşimidir).</summary>
+        public Bounds PatrolBounds => new Bounds(_patrolCenter, _patrolExtents * 2f);
 
         private Vector3 GetGoal(Vector3 position, float dt)
         {
@@ -605,14 +912,34 @@ namespace AirfixDogfighter.AI
                 return GetLeadPoint(position);
             }
             _playerDistance = float.MaxValue;
-            if (_state == State.Approach) return _approachStage;
+            if (_state == State.Approach) return FloorRoute(position, _approachStage);
 
             _waypointTimer -= dt;
             if (_waypointTimer <= 0f || (_waypoint - position).sqrMagnitude < _waypointReachDistance * _waypointReachDistance)
             {
                 PickWaypoint();
             }
-            return _waypoint;
+            return FloorRoute(position, _waypoint);
+        }
+
+        /// <summary>
+        /// Filo uçağı (avlarken / üsse dönerken) hedefle farklı kattaysa döşemenin içinden dalmaz: önce kendi katındaki merdiven
+        /// kapısına, kapıya varınca öbür katın kapısına uçar; hedefin katına geçince doğrudan hedefe. Diğer uçaklarda hedef aynen döner.
+        /// </summary>
+        private Vector3 FloorRoute(Vector3 position, Vector3 goal)
+        {
+            if (!_fleetMode || EnemyRules.SameFloor(position, goal))
+            {
+                _crossingFloors = false;
+                return goal;
+            }
+
+            bool upper = position.y > EnemyRules.FloorSplitY;
+            Vector3 ownGate = upper ? EnemyRules.StairGateUpper : EnemyRules.StairGateLower;
+            Vector3 otherGate = upper ? EnemyRules.StairGateLower : EnemyRules.StairGateUpper;
+            float reach = _waypointReachDistance * 1.2f;
+            if (!_crossingFloors && (ownGate - position).sqrMagnitude < reach * reach) _crossingFloors = true;
+            return _crossingFloors ? otherGate : ownGate;
         }
 
         /// <summary>
@@ -646,6 +973,12 @@ namespace AirfixDogfighter.AI
 
         private void PickWaypoint()
         {
+            if (_hunting)
+            {
+                PickHuntWaypoint();
+                return;
+            }
+
             if (_patrolRoute != null && _patrolRoute.Count > 0)
             {
                 // Sabit devriye rotası: ilk seçimde en yakın noktadan katıl, sonra sırayla
@@ -660,6 +993,17 @@ namespace AirfixDogfighter.AI
                 Random.Range(-_patrolExtents.y, _patrolExtents.y),
                 Random.Range(-_patrolExtents.z, _patrolExtents.z));
             _waypointTimer = _waypointTimeout;
+        }
+
+        /// <summary>
+        /// Avcı arama noktası: oyuncunun son bilinen konumu çevresi (WantedSystem günceller). Hedef başka kattaysa önce kendi
+        /// katındaki merdiven kapısına, kapıya varınca öbür katın kapısına uçar (döşemenin içinden dalmaz).
+        /// </summary>
+        private void PickHuntWaypoint()
+        {
+            Vector2 jitter = Random.insideUnitCircle * 10f;
+            _waypoint = EnemyRules.HuntPoint + new Vector3(jitter.x, Random.Range(3f, 9f), jitter.y);
+            _waypointTimer = 4f;   // kat değişimi FloorRoute'ta (merdiven kapıları)
         }
 
         // ---------------------------------------------------------------- Uçuş
@@ -797,16 +1141,24 @@ namespace AirfixDogfighter.AI
 
         private Vector3 ApplyBounds(Vector3 position, Vector3 desired)
         {
-            Vector3 local = position - _patrolCenter;
-            bool outside = Mathf.Abs(local.x) > _patrolExtents.x || Mathf.Abs(local.z) > _patrolExtents.z;
+            // Avcı: tüm konak hacmi (oda kutularının birleşimi); diğerleri kendi devriye kutusu
+            Vector3 center = _patrolCenter, extents = _patrolExtents;
+            if ((_hunting || _returning) && EnemyRules.HuntBounds.size.sqrMagnitude > 0f)   // dönüşte de alt kattan çıkabilsin
+            {
+                center = EnemyRules.HuntBounds.center;
+                extents = EnemyRules.HuntBounds.extents;
+            }
+
+            Vector3 local = position - center;
+            bool outside = Mathf.Abs(local.x) > extents.x || Mathf.Abs(local.z) > extents.z;
             if (outside)
             {
-                Vector3 toCenter = (_patrolCenter - position).normalized;
+                Vector3 toCenter = (center - position).normalized;
                 desired = Vector3.Slerp(desired, toCenter, 0.6f).normalized;
             }
 
-            float minY = _patrolCenter.y - _patrolExtents.y;
-            float maxY = _patrolCenter.y + _patrolExtents.y;
+            float minY = center.y - extents.y;
+            float maxY = center.y + extents.y;
             if (position.y < minY) desired.y = Mathf.Max(desired.y, 0.6f);
             else if (position.y > maxY) desired.y = Mathf.Min(desired.y, -0.6f);
 
@@ -868,9 +1220,11 @@ namespace AirfixDogfighter.AI
             if (_health <= 0f)
             {
                 StartFalling();
+                EnemyRules.ReportPlayerHit(true, true);
                 return;
             }
 
+            EnemyRules.ReportPlayerHit(false, true);
             _flashTimer = 0.07f;
             SetFlash(true);
         }
@@ -886,6 +1240,7 @@ namespace AirfixDogfighter.AI
             SetFlash(false);
             Unregister();
             if (_airbase != null) _airbase.Release(this);   // pistte vurulursa pist kilitli kalmasın
+            if (_fleetMode) ReleaseSlot();                   // park yerinde vurulursa yer boşalır (inen uçak kullanır)
 
             CombatFx.PlayExplosion(_rb.position, 1.1f, _debrisColor, 10);
             DogfightScore.AddKill(_killScore);
@@ -916,6 +1271,15 @@ namespace AirfixDogfighter.AI
             _smoke.Clear();
             SetPartsVisible(true);
             Register();
+            if (_fleetMode)
+            {
+                // Serbest Uçuş filosu: hangarda yeniden doğar; aranma sürüyorsa WantedSystem yeniden kaldırır
+                _hunting = false;
+                _returning = false;
+                _launchOrdered = false;
+                EnterHangar();
+                return;
+            }
             if (_airbase != null)
             {
                 EnterParked();   // havada değil, park yerinde doğar; sırası gelince yeniden kalkar
@@ -1290,7 +1654,9 @@ namespace AirfixDogfighter.AI
                 RectTransform arrow = HudArrows[i];
                 bool show = false;
 
-                if (i < Enemies.Count && _hudCamera != null && Enemies[i].IsAlive &&
+                // Serbest Uçuş filosu: yalnızca avlayan uçaklar (park / hangardakiler ok göstermez)
+                if (i < Enemies.Count && _hudCamera != null && Enemies[i].IsAlive && Enemies[i]._partsVisible &&
+                    (!Enemies[i]._fleetMode || Enemies[i]._hunting) &&
                     TryGetIndicator(Enemies[i]._transform.position, halfSize, out Vector2 position, out float angle))
                 {
                     show = true;

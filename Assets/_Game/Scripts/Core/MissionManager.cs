@@ -19,7 +19,8 @@ namespace AirfixDogfighter.Core
     ///   Görevde yok edilen düşman bir daha doğmaz: ölümünden _deactivateDelay sn sonra GameObject'i kapatılır.
     ///   Birimi olmayan görev kendiliğinden geçilir.
     /// SERBEST UÇUŞ (barış ortamı: EnemyRules.Peaceful) — tüm birimler etkin ama saldırmaz; tüm oda kapıları başta açılır, görev/zafer/süre yok; düşmanlar normal
-    ///   şekilde yeniden doğar (pratik), HUD yalnızca düşürülen düşman sayısını gösterir.
+    ///   şekilde yeniden doğar (pratik), HUD yalnızca düşürülen düşman sayısını gösterir. Uçaklar üst kat hava üssünde bekler;
+    ///   oyuncu düşmana ateş edince WantedSystem (GTA tarzı 1–5 yıldız) devreye girer.
     /// Update'te allocation yoktur; HUD yalnızca Changed olayında güncellenir.
     /// </summary>
     [DisallowMultipleComponent]
@@ -33,7 +34,7 @@ namespace AirfixDogfighter.Core
         private const string ClearUpperTitle = "GÖREV 4/4 (FİNAL): Üst Katı Temizle";
         private const string VictoryTitle = "TEBRİKLER! TÜM HİKAYE GÖREVLERİ TAMAMLANDI!";
         private const string FreeFlightTitle = "SERBEST UÇUŞ";
-        private const string FreeFlightIntro = "SERBEST UÇUŞ: Barış ortamı — düşmanlar ateş etmez, hedef talimi yapabilirsin!";
+        private const string FreeFlightIntro = "SERBEST UÇUŞ: Barış ortamı — ama bir düşmana ateş edersen ARANIRSIN!";
 
         private const string Mission1Done = "GÖREV 1 TAMAMLANDI! Çalışma Odası Kapısı Açıldı";
         private const string Mission2Done = "GÖREV 2 TAMAMLANDI! Banyoya İlerle";
@@ -173,6 +174,8 @@ namespace AirfixDogfighter.Core
             Kills = 0;
             Remaining = 0;
             StageTotal = 0;
+            // GTA tarzı aranma seviyesi: uçaklar üste park halinde bekler, düşmana ateş edilince yıldız yükselir
+            if (GetComponent<WantedSystem>() == null) gameObject.AddComponent<WantedSystem>();
             Changed?.Invoke();
             Notify(FreeFlightIntro);
         }

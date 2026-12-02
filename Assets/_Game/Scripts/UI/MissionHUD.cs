@@ -74,12 +74,31 @@ namespace AirfixDogfighter.UI
         private System.Action _onTechChanged;
         private System.Action<int> _onLevelUp;
 
+        [Header("Aranma yıldızları (yalnızca Serbest Uçuş)")]
+        [Tooltip("Sağ üst köşeye göre yıldız satırının merkezi: radarın (merkez -430, -262; 240 px) hemen altı.")]
+        [SerializeField] private Vector2 _wantedPosition = new Vector2(-430f, -418f);
+        [SerializeField] private float _wantedStarSize = 44f;
+        [SerializeField] private float _wantedStarSpacing = 50f;
+        [SerializeField] private Color _wantedOffColor = new Color(0.2f, 0.2f, 0.22f, 0.85f);
+        [SerializeField] private Color _wantedOnColor = new Color(1f, 0.8f, 0.22f, 1f);
+        [SerializeField] private Color _wantedBlinkColor = new Color(0.95f, 0.18f, 0.14f, 1f);
+
+        private RectTransform _wantedRoot;
+        private Image[] _wantedStars;
+        private Image _wantedBarFill;
+        private GameObject _wantedBar;
+        private System.Action _onWantedChanged;
+        private int _shownStars = -1;
+        private bool _blinkPhase;
+        private float _wantedPulse;
+
         private void Awake()
         {
             if (_mission == null) _mission = GetComponent<MissionManager>();
             if (_mission == null) _mission = FindAnyObjectByType<MissionManager>();
             _onTechChanged = RefreshTech;
             _onLevelUp = ShowLevelUp;
+            _onWantedChanged = RefreshWanted;
             Build();
         }
 
@@ -89,6 +108,7 @@ namespace AirfixDogfighter.UI
             if (_mission != null) _mission.Changed += Refresh;
             TechLevelManager.Changed += _onTechChanged;
             TechLevelManager.LevelUp += _onLevelUp;
+            AirfixDogfighter.AI.WantedSystem.Changed += _onWantedChanged;
         }
 
         private void OnDisable()
@@ -97,6 +117,154 @@ namespace AirfixDogfighter.UI
             if (_mission != null) _mission.Changed -= Refresh;
             TechLevelManager.Changed -= _onTechChanged;
             TechLevelManager.LevelUp -= _onLevelUp;
+            AirfixDogfighter.AI.WantedSystem.Changed -= _onWantedChanged;
+        }
+
+        // ---------------------------------------------------------------- Aranma yıldızları
+
+        /// <summary>Yıldız sayısı / soğuma değişince (olay güdümlü): aktif yıldızlar altın, pasifler koyu gri; artışta nabız.</summary>
+        private void RefreshWanted()
+        {
+            if (_wantedRoot == null) return;
+            var wanted = AirfixDogfighter.AI.WantedSystem.Instance;
+            int stars = wanted != null ? wanted.Stars : 0;
+            if (stars > _shownStars && _shownStars >= 0) _wantedPulse = 0.45f;
+            _shownStars = stars;
+            _blinkPhase = false;
+            SetWantedColors(stars, _wantedOnColor);
+            bool cooling = wanted != null && wanted.IsCoolingDown && stars > 0;
+            if (_wantedBar.activeSelf != cooling) _wantedBar.SetActive(cooling);
+        }
+
+        private void SetWantedColors(int stars, Color on)
+        {
+            for (int i = 0; i < _wantedStars.Length; i++) _wantedStars[i].color = i < stars ? on : _wantedOffColor;
+        }
+
+        /// <summary>Yalnızca nabız ya da soğuma sırasında iş yapar: yanıp sönme (altın ↔ kırmızı) yalnızca faz değişince renk yazar.</summary>
+        private void UpdateWanted()
+        {
+            if (_wantedPulse > 0f)
+            {
+                _wantedPulse -= Time.unscaledDeltaTime;
+                float s = 1f + 0.3f * Mathf.Sin(Mathf.Clamp01(_wantedPulse / 0.45f) * Mathf.PI);
+                _wantedRoot.localScale = new Vector3(s, s, 1f);
+                if (_wantedPulse <= 0f) _wantedRoot.localScale = Vector3.one;
+            }
+
+            var wanted = AirfixDogfighter.AI.WantedSystem.Instance;
+            if (wanted == null || !wanted.IsCoolingDown || _shownStars <= 0) return;
+
+            bool phase = Mathf.Repeat(Time.unscaledTime * 2.5f, 1f) >= 0.5f;
+            if (phase != _blinkPhase)
+            {
+                _blinkPhase = phase;
+                SetWantedColors(_shownStars, phase ? _wantedBlinkColor : _wantedOnColor);
+            }
+            _wantedBarFill.rectTransform.anchorMax = new Vector2(Mathf.Clamp01(wanted.CooldownRemaining / Mathf.Max(0.01f, wanted.CooldownTime)), 1f);
+        }
+
+        /// <summary>Sağ üstte, radarın altında 5 havacılık yıldızı (koyu cam zemin, altın kenar) + soğuma çubuğu.</summary>
+        private void BuildWantedPanel(RectTransform root)
+        {
+            Vector2 topRight = Vector2.one;
+            float width = _wantedStarSpacing * 5f + 22f;
+            Image back = CreateImage("WantedPanel", root, topRight, _wantedPosition, new Vector2(width, _wantedStarSize + 22f), new Color(0.05f, 0.03f, 0.02f, 0.55f));
+            _wantedRoot = back.rectTransform;
+            Color line = _accentColor;
+            line.a = 0.7f;
+            StretchX(CreateImage("LineTop", _wantedRoot, new Vector2(0.5f, 1f), Vector2.zero, new Vector2(0f, 2f), line).rectTransform, 1f);
+
+            Sprite starSprite = CreateStarSprite();
+            Vector2 center = new Vector2(0.5f, 0.5f);
+            _wantedStars = new Image[AirfixDogfighter.AI.WantedSystem.MaxStars];
+            for (int i = 0; i < _wantedStars.Length; i++)
+            {
+                Image star = CreateImage("WantedStar" + (i + 1), _wantedRoot, center,
+                    new Vector2((i - 2) * _wantedStarSpacing, 2f), new Vector2(_wantedStarSize, _wantedStarSize), _wantedOffColor);
+                star.sprite = starSprite;
+                star.preserveAspect = true;
+                var shadow = star.gameObject.AddComponent<Shadow>();
+                shadow.effectColor = new Color(0f, 0f, 0f, 0.6f);
+                shadow.effectDistance = new Vector2(1.5f, -1.5f);
+                _wantedStars[i] = star;
+            }
+
+            // Soğuma çubuğu (gizlenme süresi): yalnızca yıldızlar yanıp sönerken görünür
+            Image barBg = CreateImage("WantedCooldownBg", _wantedRoot, new Vector2(0.5f, 0f), new Vector2(0f, 5f), new Vector2(width - 30f, 4f), new Color(1f, 1f, 1f, 0.15f));
+            _wantedBar = barBg.gameObject;
+            _wantedBarFill = CreateImage("WantedCooldownFill", barBg.rectTransform, Vector2.zero, Vector2.zero, Vector2.zero, _wantedBlinkColor);
+            RectTransform fill = _wantedBarFill.rectTransform;
+            fill.anchorMin = Vector2.zero;
+            fill.anchorMax = Vector2.one;
+            fill.pivot = Vector2.zero;
+            fill.sizeDelta = Vector2.zero;
+            _wantedBar.SetActive(false);
+            _shownStars = 0;
+        }
+
+        /// <summary>
+        /// Beş köşeli havacılık yıldızı: 4×4 süper örneklemeli keskin kenar, ince koyu kontur (renk çarpımıyla aynı tonun koyusu)
+        /// ve üstten hafif parlama. Beyaz üretilir, Image.color ile boyanır. Yalnızca kurulumda bir kez.
+        /// </summary>
+        private Sprite CreateStarSprite()
+        {
+            const int size = 96;
+            var texture = new Texture2D(size, size, TextureFormat.RGBA32, true)
+            {
+                name = "WantedStar",
+                wrapMode = TextureWrapMode.Clamp,
+                filterMode = FilterMode.Trilinear
+            };
+
+            var points = new Vector2[10];
+            for (int k = 0; k < 10; k++)
+            {
+                float angle = Mathf.PI * 0.5f + k * Mathf.PI / 5f;
+                float radius = (k & 1) == 0 ? 0.95f : 0.4f;
+                points[k] = new Vector2(Mathf.Cos(angle), Mathf.Sin(angle)) * radius + new Vector2(0f, -0.05f);
+            }
+
+            var pixels = new Color32[size * size];
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    float cover = 0f, inner = 0f;
+                    for (int sy = 0; sy < 4; sy++)
+                    {
+                        for (int sx = 0; sx < 4; sx++)
+                        {
+                            var p = new Vector2((x + (sx + 0.5f) / 4f) / size * 2f - 1f, (y + (sy + 0.5f) / 4f) / size * 2f - 1f);
+                            if (InPolygon(p, points, 1f)) cover += 1f / 16f;
+                            if (InPolygon(p, points, 0.84f)) inner += 1f / 16f;
+                        }
+                    }
+                    // Kontur koyu (0.45), iç kısım parlak; üst yarıda hafif ışık
+                    float v = Mathf.Lerp(0.45f, 1f, cover > 0f ? inner / cover : 0f);
+                    v = Mathf.Min(1f, v + Mathf.Max(0f, (y / (float)size) - 0.55f) * 0.25f);
+                    byte c = (byte)(v * 255f);
+                    pixels[y * size + x] = new Color32(c, c, c, (byte)(cover * 255f));
+                }
+            }
+
+            texture.SetPixels32(pixels);
+            texture.Apply(true, true);
+            return Sprite.Create(texture, new Rect(0f, 0f, size, size), new Vector2(0.5f, 0.5f), 100f);
+        }
+
+        /// <summary>Merkeze göre ölçeklenmiş çokgenin (yıldız) içinde mi — çift-tek kuralı.</summary>
+        private static bool InPolygon(Vector2 p, Vector2[] polygon, float scale)
+        {
+            bool inside = false;
+            var offset = new Vector2(0f, -0.05f);
+            for (int i = 0, j = polygon.Length - 1; i < polygon.Length; j = i++)
+            {
+                Vector2 a = (polygon[i] - offset) * scale + offset;
+                Vector2 b = (polygon[j] - offset) * scale + offset;
+                if ((a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x) inside = !inside;
+            }
+            return inside;
         }
 
         private void Start()
@@ -107,6 +275,8 @@ namespace AirfixDogfighter.UI
 
         private void Update()
         {
+            if (_wantedRoot != null) UpdateWanted();
+
             if (_levelUpTimer > 0f)
             {
                 // Seviye atlama bandı: büyükten oturarak gelir, 3 sn görünür, yumuşakça söner
@@ -249,6 +419,7 @@ namespace AirfixDogfighter.UI
             fill.sizeDelta = Vector2.zero;
 
             BuildTechPanel(root, topLeft);
+            if (GameSettings.Mode == GameMode.FreeFlight) BuildWantedPanel(root);   // Hikaye modunda yok
 
             // Üst orta: bildirim şeridi (koyu cam + ince altın kenar çizgileri; konum/genişlik LayoutToast'ta)
             _rootRect = root;
