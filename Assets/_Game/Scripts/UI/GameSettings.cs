@@ -46,7 +46,7 @@ namespace AirfixDogfighter.UI
         private const string GyroSensitivityKey = "Airfix_GyroSensitivity";
 
         /// <summary>UÇAK &amp; BOYA istasyonundaki uçak modelleri (PlaneModelSelector girişleriyle aynı sıra).</summary>
-        public static readonly string[] PlaneModelNames = { "Spitfire", "Zero", "P-38 Lightning" };
+        public static readonly string[] PlaneModelNames = { "Spitfire", "Zero", "P-38 Lightning", "P-51 Mustang", "F4U Corsair", "Ju-87 Stuka" };
 
         public const float MinSensitivity = 0.5f;
         public const float MaxSensitivity = 1.5f;

@@ -36,6 +36,13 @@ namespace AirfixDogfighter.AI
         [Tooltip("Atış başına ek nişan hatası (derece); temel spread'e eklenir.")]
         [SerializeField] private float _aimError = 2.5f;
 
+        [Header("Ek taretler (savaş gemisi: arka taret)")]
+        [Tooltip("Ana taret gibi oyuncuya döner; dinlenme yönü kendi başlangıç dönüşüdür (ör. kıça bakan arka taret). " +
+                 "Ana taret ateş ettiğinde nişanı tutuyorsa o da ateş eder.")]
+        [SerializeField] private Transform[] _extraTurrets;
+        [SerializeField] private Transform[] _extraBarrels;
+        [SerializeField] private Transform[] _extraMuzzles;
+
         [Header("Seri atış (uçaksavar / gemi)")]
         [Tooltip("Nişan tutunca art arda atılan mermi sayısı (1 = tek atış, tank).")]
         [SerializeField] private int _burstCount = 1;
@@ -67,6 +74,11 @@ namespace AirfixDogfighter.AI
 
         private Vector3 _turretLocalPosition;
         private Quaternion _turretLocalRotation;
+        private int _extraCount;
+        private Quaternion[] _extraTurretRest;
+        private Quaternion[] _extraBarrelRest;
+        private float[] _extraYaw;
+        private float[] _extraPitch;
         private Vector3 _turretVelocity;
         private Vector3 _turretSpinAxis;
         private float _deathTimer;
@@ -81,6 +93,18 @@ namespace AirfixDogfighter.AI
             {
                 _turretLocalPosition = _turret.localPosition;
                 _turretLocalRotation = _turret.localRotation;
+            }
+
+            // Ek taretler: diziler bir kez (Awake) ayrılır; Update'te allocation yok
+            _extraCount = _extraTurrets != null && _extraBarrels != null ? Mathf.Min(_extraTurrets.Length, _extraBarrels.Length) : 0;
+            _extraTurretRest = new Quaternion[_extraCount];
+            _extraBarrelRest = new Quaternion[_extraCount];
+            _extraYaw = new float[_extraCount];
+            _extraPitch = new float[_extraCount];
+            for (int i = 0; i < _extraCount; i++)
+            {
+                _extraTurretRest[i] = _extraTurrets[i] != null ? _extraTurrets[i].localRotation : Quaternion.identity;
+                _extraBarrelRest[i] = _extraBarrels[i] != null ? _extraBarrels[i].localRotation : Quaternion.identity;
             }
 
             if (_patrolCenter == Vector3.zero) _patrolCenter = CachedTransform.position;
@@ -159,11 +183,12 @@ namespace AirfixDogfighter.AI
             float targetYaw = 0f;
             float targetPitch = 0f;
             bool hasTarget = TryGetPlayer(_barrel.position, _fireRange, out _, out _);
+            Vector3 lead = hasTarget ? GetLeadPoint(_barrel.position) : Vector3.zero;
+            if (_extraCount > 0) AimExtras(dt, hasTarget, lead);
 
             if (hasTarget)
             {
                 // Hedef yönünü gövde uzayına çevir → taret yaw; taret uzayına çevir → namlu pitch.
-                Vector3 lead = GetLeadPoint(_barrel.position);
                 Vector3 localToHull = CachedTransform.InverseTransformDirection(lead - _turret.position);
                 targetYaw = Mathf.Atan2(localToHull.x, localToHull.z) * Mathf.Rad2Deg;
 
@@ -197,6 +222,47 @@ namespace AirfixDogfighter.AI
             }
             Transform muzzle = _muzzle != null ? _muzzle : _barrel;
             Fire(muzzle.position, ApplyAimError(muzzle.forward, _aimError));
+            if (_extraCount > 0) FireExtras(lead);
+        }
+
+        /// <summary>Ek taretler: her biri kendi dinlenme yönüne göre yaw / pitch hesaplar (kıça bakan taret de oyuncuya döner).</summary>
+        private void AimExtras(float dt, bool hasTarget, Vector3 lead)
+        {
+            for (int i = 0; i < _extraCount; i++)
+            {
+                Transform turret = _extraTurrets[i];
+                Transform barrel = _extraBarrels[i];
+                if (turret == null || barrel == null) continue;
+
+                float yaw = 0f, pitch = 0f;
+                if (hasTarget)
+                {
+                    Quaternion frame = (turret.parent != null ? turret.parent.rotation : Quaternion.identity) * _extraTurretRest[i];
+                    Vector3 local = Quaternion.Inverse(frame) * (lead - turret.position);
+                    yaw = Mathf.Atan2(local.x, local.z) * Mathf.Rad2Deg;
+                    pitch = Mathf.Atan2(local.y, new Vector2(local.x, local.z).magnitude) * Mathf.Rad2Deg;
+                }
+
+                _extraYaw[i] = Mathf.MoveTowardsAngle(_extraYaw[i], yaw, _turretTurnRate * dt);
+                _extraPitch[i] = Mathf.MoveTowards(_extraPitch[i], Mathf.Clamp(pitch, _minBarrelPitch, _maxBarrelPitch), _barrelTurnRate * dt);
+                turret.localRotation = _extraTurretRest[i] * Quaternion.Euler(0f, _extraYaw[i], 0f);
+                barrel.localRotation = _extraBarrelRest[i] * Quaternion.Euler(-_extraPitch[i], 0f, 0f);
+            }
+        }
+
+        /// <summary>Ana taretle birlikte: nişanı tutan ek taretler de birer mermi atar.</summary>
+        private void FireExtras(Vector3 lead)
+        {
+            for (int i = 0; i < _extraCount; i++)
+            {
+                Transform turret = _extraTurrets[i];
+                Transform barrel = _extraBarrels[i];
+                if (turret == null || barrel == null) continue;
+                Transform muzzle = _extraMuzzles != null && i < _extraMuzzles.Length && _extraMuzzles[i] != null ? _extraMuzzles[i] : barrel;
+                Vector3 toLead = lead - muzzle.position;
+                if (toLead.sqrMagnitude < 0.0001f || Vector3.Angle(muzzle.forward, toLead) > _aimTolerance * 1.5f) continue;
+                Fire(muzzle.position, ApplyAimError(muzzle.forward, _aimError));
+            }
         }
 
         /// <summary>Yönü rastgele en fazla maxAngle derece saptırır (manevra yapan oyuncu kaçabilsin).</summary>
@@ -270,6 +336,13 @@ namespace AirfixDogfighter.AI
                 _turret.localRotation = _turretLocalRotation;
             }
             if (_barrel != null) _barrel.localRotation = Quaternion.identity;
+            for (int i = 0; i < _extraCount; i++)
+            {
+                _extraYaw[i] = 0f;
+                _extraPitch[i] = 0f;
+                if (_extraTurrets[i] != null) _extraTurrets[i].localRotation = _extraTurretRest[i];
+                if (_extraBarrels[i] != null) _extraBarrels[i].localRotation = _extraBarrelRest[i];
+            }
 
             PickWaypoint();
         }

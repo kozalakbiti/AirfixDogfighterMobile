@@ -131,7 +131,7 @@ namespace AirfixDogfighter.UI
 
         // ---- Kokpit alt paneli (1920x1080 referans px)
         private const float CockpitWidth = 784f;
-        private const float CockpitHeight = 168f;
+        private const float CockpitHeight = 184f;
         private const float CockpitCell = 122f;
         private const float CockpitBottom = 10f;
         private const float DialHalfSweep = 120f;   // analog kadran: -120° (boş/0) … +120° (dolu/maks)
@@ -139,14 +139,12 @@ namespace AirfixDogfighter.UI
         private RectTransform _cockpit;
         private float _lastCockpitWidth = -1f;
         private bool _touchVisible;
-        private Image _armorFill;
+        private Image _armorNeedleImage;
         private Text _armorText;
         private int _lastArmor = int.MinValue;
         private int _lastArmorBand = -1;
-        private RectTransform _fuelNeedle;
         private Image _fuelNeedleImage;
-        private float _lastFuelAngle = float.NaN;
-        private Image _ammoFill;
+        private Image _ammoNeedleImage;
         private Text _ammoText;
         private int _lastAmmo = int.MinValue;
         private int _lastAmmoBand = -1;
@@ -157,9 +155,24 @@ namespace AirfixDogfighter.UI
         private Image[] _rocketPips;
         private Text _rocketText;
         private int _lastRockets = int.MinValue;
-        private RectTransform _speedNeedle;
-        private float _lastSpeedAngle = float.NaN;
         private float _speedDialMax = 1f;
+
+        // ---- Analog ibreler: yaylı-sönümlü (hafif aşmalı) gerçek gösterge hareketi; durgunken transform'a dokunulmaz
+        private const int NeedleArmor = 0, NeedleFuel = 1, NeedleAmmo = 2, NeedleSpeed = 3;
+        private struct NeedleState
+        {
+            public RectTransform Rect, Shadow;
+            public float Angle, Velocity, Target, Written;
+        }
+        private readonly NeedleState[] _needles = new NeedleState[4];
+        private const float NeedleStiffness = 170f;   // ω² (1/sn²)
+        private const float NeedleDamping = 18f;      // ζ ≈ 0.7 → ≈ %4 aşma, sonra oturur
+
+        // ---- Kokpit camında ara sıra kayan ışık yansıması (kendi alt Canvas'ında; yalnızca kayarken yeniden çizilir)
+        private RectTransform _glint;
+        private float _glintTimer = 2.5f;
+        private float _glintTravel;
+        private const float GlintInterval = 7f, GlintDuration = 1.1f;
         private Texture2D _starTexture;
         private Sprite _starSprite;
         private readonly List<Object> _artAssets = new List<Object>(32);   // prosedürel kokpit/radar doku ve sprite kayıtları
@@ -552,7 +565,7 @@ namespace AirfixDogfighter.UI
                 _lastSpeed = speed;
                 _speedText.text = Padded(speed, 4);
             }
-            SetNeedle(_speedNeedle, Mathf.Clamp01(speedValue / _speedDialMax), ref _lastSpeedAngle);
+            SetNeedleTarget(NeedleSpeed, Mathf.Clamp01(speedValue / _speedDialMax));
 
             _boostFill.fillAmount = _aircraft.BoostEnergy01;
             bool boosting = _aircraft.IsBoosting;
@@ -562,7 +575,7 @@ namespace AirfixDogfighter.UI
                 _boostFill.color = boosting ? Color.white : _boostColor;
             }
 
-            // ZIRH: kavisli sağlık barı + dijital sayaç
+            // ZIRH: analog ibre (yeşil/amber/kırmızı bölgeli kadran) + dijital sayaç
             float maxHealth = Mathf.Max(1f, _aircraft.MaxHealth);
             int armor = Mathf.CeilToInt(Mathf.Max(0f, _aircraft.Health));
             if (armor != _lastArmor)
@@ -570,13 +583,13 @@ namespace AirfixDogfighter.UI
                 _lastArmor = armor;
                 float h01 = Mathf.Clamp01(armor / maxHealth);
                 _armorText.text = Padded(armor, 4);
-                _armorFill.fillAmount = 0.75f * h01;   // 270° yay
+                SetNeedleTarget(NeedleArmor, h01);
                 int band = h01 <= 0.25f ? 0 : h01 <= 0.5f ? 1 : 2;
                 if (band != _lastArmorBand)
                 {
                     _lastArmorBand = band;
                     Color c = band == 0 ? _fuelCriticalColor : band == 1 ? _fuelLowColor : _armorColor;
-                    _armorFill.color = c;
+                    _armorNeedleImage.color = band == 2 ? NeedleCream : c;
                     _armorText.color = band == 2 ? _lcdColor : c;
                 }
             }
@@ -584,6 +597,65 @@ namespace AirfixDogfighter.UI
             UpdateWeaponGauges();
             if (_techDirty) RefreshTechGauge();
             UpdateFuelReadout();
+
+            float dt = Mathf.Min(Time.unscaledDeltaTime, 0.05f);
+            for (int i = 0; i < _needles.Length; i++) TickNeedle(ref _needles[i], dt);
+            UpdateGlint(Time.unscaledDeltaTime);
+        }
+
+        /// <summary>Hedef açı: t (0–1) → +120° (boş) … -120° (dolu), saat yönünde artış.</summary>
+        private void SetNeedleTarget(int index, float t)
+        {
+            _needles[index].Target = Mathf.Lerp(DialHalfSweep, -DialHalfSweep, Mathf.Clamp01(t));
+        }
+
+        /// <summary>
+        /// Yaylı-sönümlü ibre (yarı örtük Euler): değer değişince hafif aşarak oturur. Durgunken (hedefte, hızsız) hiçbir şey
+        /// yapılmaz; dönüş yalnızca 0.1°'den fazla değişince yazılır (Canvas gereksiz yeniden çizilmez).
+        /// </summary>
+        private static void TickNeedle(ref NeedleState n, float dt)
+        {
+            if (n.Rect == null) return;
+            float error = n.Target - n.Angle;
+            if (Mathf.Abs(error) < 0.05f && Mathf.Abs(n.Velocity) < 0.5f)
+            {
+                if (n.Velocity == 0f) return;
+                n.Angle = n.Target;
+                n.Velocity = 0f;
+            }
+            else
+            {
+                n.Velocity += (error * NeedleStiffness - n.Velocity * NeedleDamping) * dt;
+                n.Angle += n.Velocity * dt;
+                n.Angle = Mathf.Clamp(n.Angle, -DialHalfSweep - 4f, DialHalfSweep + 4f);   // mekanik dayanak pimleri
+            }
+            if (Mathf.Abs(n.Angle - n.Written) < 0.1f) return;
+            n.Written = n.Angle;
+            var euler = new Vector3(0f, 0f, n.Angle);
+            n.Rect.localEulerAngles = euler;
+            if (n.Shadow != null) n.Shadow.localEulerAngles = euler;
+        }
+
+        /// <summary>Kokpit camı: her GlintInterval saniyede bir, ince çapraz ışık yansıması panelin üstünden kayar.</summary>
+        private void UpdateGlint(float dt)
+        {
+            if (_glint == null) return;
+            if (_glintTimer > 0f)
+            {
+                _glintTimer -= dt;
+                if (_glintTimer > 0f) return;
+                _glintTravel = 0f;
+                _glint.gameObject.SetActive(true);
+            }
+            _glintTravel += dt / GlintDuration;
+            float span = CockpitWidth * 0.5f + 140f;
+            float e = _glintTravel * _glintTravel * (3f - 2f * _glintTravel);   // yumuşak giriş/çıkış
+            _glint.anchoredPosition = new Vector2(Mathf.Lerp(-span, span, e), 0f);
+            if (_glintTravel >= 1f)
+            {
+                _glint.gameObject.SetActive(false);
+                _glintTimer = GlintInterval;
+            }
         }
 
         private void UpdateWeaponGauges()
@@ -596,13 +668,13 @@ namespace AirfixDogfighter.UI
                 _lastAmmo = ammo;
                 float a01 = Mathf.Clamp01((float)ammo / Mathf.Max(1, _weapon.MaxAmmo));
                 _ammoText.text = Padded(ammo, 4);
-                _ammoFill.fillAmount = a01;
+                SetNeedleTarget(NeedleAmmo, a01);
                 int band = ammo <= 0 ? 0 : a01 <= AmmoLowFraction ? 1 : 2;
                 if (band != _lastAmmoBand)
                 {
                     _lastAmmoBand = band;
                     Color c = band == 0 ? _fuelCriticalColor : band == 1 ? _fuelLowColor : _lcdColor;
-                    _ammoFill.color = c;
+                    _ammoNeedleImage.color = band == 2 ? NeedleCream : c;
                     _ammoText.color = c;
                 }
             }
@@ -632,20 +704,11 @@ namespace AirfixDogfighter.UI
                 : Padded(TechLevelManager.Stars, 2) + "/" + Padded(TechLevelManager.StarsRequired, 2);
         }
 
-        /// <summary>Analog ibre: t (0–1) → -120°…+120° (saat yönü artış). Açı 0.5°'den az değiştiyse dokunulmaz.</summary>
-        private static void SetNeedle(RectTransform needle, float t, ref float lastAngle)
-        {
-            float angle = Mathf.Lerp(DialHalfSweep, -DialHalfSweep, t);
-            if (!float.IsNaN(lastAngle) && Mathf.Abs(angle - lastAngle) < 0.5f) return;
-            lastAngle = angle;
-            needle.localEulerAngles = new Vector3(0f, 0f, angle);
-        }
-
-        /// <summary>Yakıt: ibre (her 0.5°), dijital yüzde ve renk yalnızca değişince; uyarı yanıp sönmesi SetActive ile.</summary>
+        /// <summary>Yakıt: ibre hedefi, dijital yüzde ve renk yalnızca değişince; uyarı yanıp sönmesi SetActive ile.</summary>
         private void UpdateFuelReadout()
         {
             float fuel = _aircraft.Fuel01;
-            SetNeedle(_fuelNeedle, fuel, ref _lastFuelAngle);
+            SetNeedleTarget(NeedleFuel, fuel);
             int percent = Mathf.CeilToInt(fuel * 100f);
             if (percent != _lastFuelPercent)
             {
@@ -657,7 +720,7 @@ namespace AirfixDogfighter.UI
                 {
                     _lastFuelBand = band;
                     Color c = band == 0 ? _fuelCriticalColor : band == 1 ? _fuelLowColor : _fuelColor;
-                    _fuelNeedleImage.color = c;
+                    _fuelNeedleImage.color = band == 2 ? NeedleCream : c;
                     _fuelText.color = band == 2 ? _lcdColor : c;
                 }
             }
@@ -996,17 +1059,20 @@ namespace AirfixDogfighter.UI
 
         // ---------------------------------------------------------------- Kokpit alt paneli (kurulumda bir kez)
 
-        private const float CellHeight = CockpitHeight - 28f;          // gövde perçin/çerçeve payı içinde yuva yüksekliği
-        private const float GaugeY = 7f;                               // yuva merkezine göre gösterge merkezi
+        private const float CellHeight = CockpitHeight - 30f;          // gövde perçin/çerçeve payı içinde yuva yüksekliği
+        private const float GaugeY = 6f;                               // yuva merkezine göre gösterge merkezi
         private const float LcdY = -CellHeight * 0.5f + 22f;           // dijital sayaç yuvası merkezi
-        private const float DialSize = 74f;
+        private const float DialSize = 88f;
+        private static readonly Color NeedleCream = new Color(0.98f, 0.95f, 0.86f, 1f);
 
         /// <summary>
-        /// Gerçekçi uçak gösterge paneli: prosedürel fırçalanmış antrasit çelik/karbon gövde (9-dilim; perçinli köşeler, ince
-        /// sıcak pirinç çizgi, derin alt gölge). Her bölme içten hafif aydınlatmalı koyu çukur yuva; analog göstergelerde
-        /// çelik bezelli, pirinç vidalı kadran + ince taksimat, sivrilen ibre, kubbe göbek ve cam parlaması; altta pirinç
-        /// çerçeveli LCD/mekanik sayaç yuvası (sönük "8888" segment izi). Sıra: ZIRH, YAKIT %, BİRİNCİL, TEKNO, İKİNCİL,
-        /// HIZ km/h. Kendi alt Canvas'ında; konum/ölçek FitCockpit'te (kontrollerle çakışmaz).
+        /// 3D derinlikli uçak gösterge paneli: yüksek çözünürlüklü (1024×384) fırçalanmış çelik gövde — yuvarlatılmış pah
+        /// (sol üst ışıkta speküler kenar), anizotropik parlama bandı, pirinç kakma çizgi + oyuk, yıldız başlı köşe vidaları,
+        /// derin alt gölge. Her bölme kabarık çelik çerçeveli çukur yuva (çerçeve yuvanın içine gölge düşürür). Analog
+        /// göstergeler: alt gölgeli, tırtıklı/parlatılmış bezelli kadran → renkli bölge yayları → taksimat → yaylı-sönümlü
+        /// mızrak ibre (ayrı yumuşak gölgesiyle) → pirinç göbek → bezel iç gölgesi → cam (Fresnel kenar, pencere yansıması,
+        /// çapraz parlama, sıcak nokta). Panel camında ara sıra kayan ışık yansıması. Sıra: ZIRH, YAKIT %, BİRİNCİL, TEKNO,
+        /// İKİNCİL, HIZ km/h. Kendi alt Canvas'ında; konum/ölçek FitCockpit'te (kontrollerle çakışmaz).
         /// </summary>
         private void BuildCockpit()
         {
@@ -1014,7 +1080,7 @@ namespace AirfixDogfighter.UI
             Image body = CreateImage("CockpitPanel", _safeArea, Vector2.zero, new Vector2(ReferenceWidth * 0.5f, CockpitBottom),
                 new Vector2(CockpitWidth, CockpitHeight), _panelSprite, Color.white);
             body.type = Image.Type.Sliced;
-            body.pixelsPerUnitMultiplier = 1.7f;   // 52 px doku kenarı ≈ 30 UI px
+            body.pixelsPerUnitMultiplier = PanelBorder / 30f;   // doku kenarı ≈ 30 UI px
             _cockpit = body.rectTransform;
             _cockpit.pivot = new Vector2(0.5f, 0f);
             body.gameObject.AddComponent<Canvas>();
@@ -1025,14 +1091,14 @@ namespace AirfixDogfighter.UI
             for (int i = 0; i < labels.Length; i++)
             {
                 float x = startX + CockpitCell * (i + 0.5f);
-                Image well = CreateImage("Gauge_" + labels[i], _cockpit, center, new Vector2(x, 0f), new Vector2(CockpitCell - 6f, CellHeight), _wellSprite, Color.white);
+                Image well = CreateImage("Gauge_" + labels[i], _cockpit, center, new Vector2(x, -1f), new Vector2(CockpitCell - 6f, CellHeight), _wellSprite, Color.white);
                 well.type = Image.Type.Sliced;
-                well.pixelsPerUnitMultiplier = 2f;
+                well.pixelsPerUnitMultiplier = WellBorder / 22f;
                 cells[i] = well.rectTransform;
-                Text label = CreateText("Label", cells[i], new Vector2(0.5f, 1f), new Vector2(0f, -13f), new Vector2(CockpitCell, 20f),
+                Text label = CreateText("Label", cells[i], new Vector2(0.5f, 1f), new Vector2(0f, -15f), new Vector2(CockpitCell, 20f),
                     labels[i], 15, TextAnchor.MiddleCenter, _cockpitGold);
                 var engrave = label.gameObject.AddComponent<Shadow>();
-                engrave.effectColor = new Color(0f, 0f, 0f, 0.85f);
+                engrave.effectColor = new Color(0f, 0f, 0f, 0.9f);
                 engrave.effectDistance = new Vector2(1f, -1f);
             }
 
@@ -1042,89 +1108,73 @@ namespace AirfixDogfighter.UI
             BuildTechGauge(cells[3]);
             BuildRocketGauge(cells[4]);
             BuildSpeedGauge(cells[5]);
+            BuildGlint();
         }
 
         private void BuildArmorGauge(RectTransform cell)
         {
-            var center = new Vector2(0.5f, 0.5f);
-            Vector2 pos = new Vector2(0f, GaugeY);
-            CreateImage("Face", cell, center, pos, new Vector2(DialSize, DialSize), _dialPlainSprite, Color.white);
-            float arc = DialSize * DialFaceFrac * 0.86f;
-            Image track = CreateImage("ArcTrack", cell, center, pos, new Vector2(arc, arc), _ringSprite, new Color(1f, 1f, 1f, 0.1f));
-            ConfigureArc(track, 0.75f);
-            _armorFill = CreateImage("ArcFill", cell, center, pos, new Vector2(arc, arc), _ringSprite, _armorColor);
-            ConfigureArc(_armorFill, 0.75f);
-            BuildPlaneSilhouette(cell, pos, 0.82f, _cockpitGold);
-            CreateImage("Glass", cell, center, pos, new Vector2(DialSize * DialFaceFrac, DialSize * DialFaceFrac), _glassSprite, Color.white);
+            RectTransform dial = BuildDialFace(cell, true, out float faceR);
+            AddZone(dial, faceR, 0f, 0.25f, _fuelCriticalColor);
+            AddZone(dial, faceR, 0.25f, 0.5f, _fuelLowColor);
+            AddZone(dial, faceR, 0.5f, 1f, _armorColor);
+            AddMajorTicks(dial, faceR, 5, false);
+            Color sil = _cockpitGold;
+            sil.a = 0.7f;
+            BuildPlaneSilhouette(dial, new Vector2(0f, -faceR * 0.42f), 0.42f, sil);
+            _armorNeedleImage = FinishDial(dial, faceR, NeedleArmor, NeedleCream);
             _armorText = CreateLcd(cell, "0100", "8888");
-        }
-
-        /// <summary>270° yay: alt boşluk 7:30 → 4:30 arası, dolum saat yönünde (Radial360, alt orijin, -45° döndürülmüş).</summary>
-        private static void ConfigureArc(Image image, float amount)
-        {
-            image.type = Image.Type.Filled;
-            image.fillMethod = Image.FillMethod.Radial360;
-            image.fillOrigin = (int)Image.Origin360.Bottom;
-            image.fillClockwise = true;
-            image.fillAmount = amount;
-            image.rectTransform.localEulerAngles = new Vector3(0f, 0f, -45f);
         }
 
         private void BuildFuelGauge(RectTransform cell)
         {
-            _fuelNeedle = BuildDial(cell, 5, true, _fuelColor, out _fuelNeedleImage);
+            RectTransform dial = BuildDialFace(cell, true, out float faceR);
+            AddZone(dial, faceR, 0f, FuelCriticalThreshold, _fuelCriticalColor);
+            AddZone(dial, faceR, FuelCriticalThreshold, FuelLowThreshold, _fuelLowColor);
+            AddMajorTicks(dial, faceR, 5, true);
+            float lr = faceR * 0.52f;
+            float rad = DialHalfSweep * Mathf.Deg2Rad;
+            CreateText("E", dial, new Vector2(0.5f, 0.5f), new Vector2(-Mathf.Sin(rad), Mathf.Cos(rad)) * lr, new Vector2(14f, 14f), "E", 12, TextAnchor.MiddleCenter, _fuelCriticalColor);
+            CreateText("F", dial, new Vector2(0.5f, 0.5f), new Vector2(Mathf.Sin(rad), Mathf.Cos(rad)) * lr, new Vector2(14f, 14f), "F", 12, TextAnchor.MiddleCenter, NeedleCream);
+            _fuelNeedleImage = FinishDial(dial, faceR, NeedleFuel, NeedleCream);
             _fuelText = CreateLcd(cell, "100", "888");
         }
 
         private void BuildAmmoGauge(RectTransform cell)
         {
             var center = new Vector2(0.5f, 0.5f);
-            var brass = new Color(0.9f, 0.68f, 0.3f, 1f);
-            var copper = new Color(0.78f, 0.46f, 0.26f, 1f);
-            for (int i = -2; i <= 2; i++)
+            RectTransform dial = BuildDialFace(cell, true, out float faceR);
+            AddZone(dial, faceR, 0f, AmmoLowFraction, _fuelCriticalColor);
+            AddZone(dial, faceR, AmmoLowFraction, 1f, new Color(_lcdColor.r, _lcdColor.g, _lcdColor.b, 0.55f));
+            AddMajorTicks(dial, faceR, 5, true);
+            // Kadran üstünde basılı üç pirinç fişek (gösterge kimliği)
+            var brass = new Color(0.9f, 0.68f, 0.3f, 0.9f);
+            for (int i = -1; i <= 1; i++)
             {
-                Image round = CreateImage("Round", cell, center, new Vector2(i * 11f, GaugeY + 15f), new Vector2(7f, 18f), _barSprite, brass);
-                round.rectTransform.localEulerAngles = new Vector3(0f, 0f, 90f);   // parlak şerit dikey (silindir)
-                round.rectTransform.sizeDelta = new Vector2(18f, 7f);
-                CreateImage("Tip", round.rectTransform, new Vector2(1f, 0.5f), new Vector2(2f, 0f), new Vector2(6f, 7f), _domeSprite, copper);
+                Image round = CreateImage("Round", dial, center, new Vector2(i * 7f, -faceR * 0.44f), new Vector2(12f, 4.5f), _barSprite, brass);
+                round.rectTransform.localEulerAngles = new Vector3(0f, 0f, 90f);
+                CreateImage("Tip", round.rectTransform, new Vector2(1f, 0.5f), new Vector2(1.5f, 0f), new Vector2(4f, 4.5f), _domeSprite, new Color(0.78f, 0.46f, 0.26f, 0.9f));
             }
-
-            // Mermi barı: pirinç çerçeveli çukur yuva içinde silindirik dolum + 10'luk bölmeler
-            Image slot = CreateImage("AmmoSlot", cell, center, new Vector2(0f, GaugeY - 14f), new Vector2(100f, 20f), _lcdSprite, Color.white);
-            slot.type = Image.Type.Sliced;
-            slot.pixelsPerUnitMultiplier = 2f;
-            _ammoFill = CreateImage("AmmoBarFill", slot.rectTransform, Vector2.zero, Vector2.zero, Vector2.zero, _barSprite, _lcdColor);
-            RectTransform fillRect = _ammoFill.rectTransform;
-            fillRect.anchorMin = Vector2.zero;
-            fillRect.anchorMax = Vector2.one;
-            fillRect.sizeDelta = new Vector2(-8f, -8f);
-            _ammoFill.type = Image.Type.Filled;
-            _ammoFill.fillMethod = Image.FillMethod.Horizontal;
-            _ammoFill.fillOrigin = (int)Image.OriginHorizontal.Left;
-            _ammoFill.fillAmount = 1f;
-            for (int i = 1; i < 10; i++)
-            {
-                Image seg = CreateImage("Seg", fillRect, new Vector2(i * 0.1f, 0.5f), Vector2.zero, new Vector2(1.5f, 0f), _solidSprite, new Color(0f, 0f, 0f, 0.55f));
-                seg.rectTransform.anchorMin = new Vector2(i * 0.1f, 0f);
-                seg.rectTransform.anchorMax = new Vector2(i * 0.1f, 1f);
-            }
+            _ammoNeedleImage = FinishDial(dial, faceR, NeedleAmmo, NeedleCream);
             _ammoText = CreateLcd(cell, "0250", "8888");
         }
 
         private void BuildTechGauge(RectTransform cell)
         {
             var center = new Vector2(0.5f, 0.5f);
-            Vector2 starPos = new Vector2(-26f, GaugeY + 1f);
+            RectTransform dial = BuildDialFace(cell, false, out float faceR);
+            Vector2 starPos = new Vector2(0f, 6f);
             Color glow = _cockpitGold;
-            glow.a = 0.4f;
-            CreateImage("StarGlow", cell, center, starPos, new Vector2(66f, 66f), _glowSprite, glow);
-            CreateImage("StarShadow", cell, center, starPos + new Vector2(1.5f, -2f), new Vector2(46f, 46f), _starSprite, new Color(0f, 0f, 0f, 0.6f));
-            CreateImage("Star", cell, center, starPos, new Vector2(46f, 46f), _starSprite, _cockpitGold);
-            CreateImage("StarCore", cell, center, starPos + new Vector2(-2f, 2f), new Vector2(22f, 22f), _starSprite, new Color(1f, 0.94f, 0.7f, 0.55f));
-            _techLevelText = CreateText("Level", cell, center, new Vector2(24f, GaugeY + 1f), new Vector2(66f, 30f), TechLevelLabels[0], 18, TextAnchor.MiddleCenter, new Color(0.95f, 0.92f, 0.85f, 1f));
+            glow.a = 0.35f;
+            CreateImage("StarGlow", dial, center, starPos, new Vector2(64f, 64f), _glowSprite, glow);
+            CreateImage("StarShadow", dial, center, starPos + new Vector2(1.5f, -2.5f), new Vector2(40f, 40f), _starSprite, new Color(0f, 0f, 0f, 0.65f));
+            CreateImage("Star", dial, center, starPos, new Vector2(40f, 40f), _starSprite, _cockpitGold);
+            CreateImage("StarCore", dial, center, starPos + new Vector2(-2f, 2f), new Vector2(19f, 19f), _starSprite, new Color(1f, 0.94f, 0.7f, 0.55f));
+            _techLevelText = CreateText("Level", dial, center, new Vector2(0f, -faceR * 0.55f), new Vector2(60f, 16f), TechLevelLabels[0], 13, TextAnchor.MiddleCenter, NeedleCream);
             var shadow = _techLevelText.gameObject.AddComponent<Shadow>();
-            shadow.effectColor = new Color(0f, 0f, 0f, 0.8f);
+            shadow.effectColor = new Color(0f, 0f, 0f, 0.85f);
             shadow.effectDistance = new Vector2(1f, -1f);
+            CreateImage("Shade", dial, center, Vector2.zero, new Vector2(faceR * 2f, faceR * 2f), _dialShadeSprite, Color.white);
+            CreateImage("Glass", dial, center, Vector2.zero, new Vector2(faceR * 2f, faceR * 2f), _glassSprite, Color.white);
             _techStarsText = CreateLcd(cell, "00/10", "88/88");
             _techDirty = true;
         }
@@ -1134,33 +1184,44 @@ namespace AirfixDogfighter.UI
             var center = new Vector2(0.5f, 0.5f);
             int count = Mathf.Clamp(_weapon != null ? _weapon.MaxRockets : 8, 1, 12);
             _rocketPips = new Image[count];
-            float spacing = 96f / count;
+            float spacing = 92f / count;
             float width = Mathf.Min(8f, spacing * 0.6f);
-            Image rack = CreateImage("Rack", cell, center, new Vector2(0f, GaugeY), new Vector2(104f, 50f), _lcdSprite, Color.white);
+            // Kabarık çerçeveli, alt gölgeli fırlatma rafı yuvası
+            CreateImage("RackShadow", cell, center, new Vector2(2f, GaugeY - 4f), new Vector2(112f, 70f), _softShadowSprite, new Color(0f, 0f, 0f, 0.55f));
+            Image rack = CreateImage("Rack", cell, center, new Vector2(0f, GaugeY), new Vector2(104f, 66f), _lcdSprite, Color.white);
             rack.type = Image.Type.Sliced;
-            rack.pixelsPerUnitMultiplier = 2f;
+            rack.pixelsPerUnitMultiplier = LcdBorder / 9f;
             for (int i = 0; i < count; i++)
             {
-                float x = -48f + spacing * (i + 0.5f);
-                // Dikey roket: silindirik gövde (bar dokusu 90° döndürülmüş) + kubbe burun
-                Image pip = CreateImage("RocketPip", cell, center, new Vector2(x, GaugeY - 3f), new Vector2(30f, width), _barSprite, _rocketColor);
+                float x = -46f + spacing * (i + 0.5f);
+                // Dikey roket: silindirik gövde (bar dokusu 90° döndürülmüş) + kubbe burun + kanatçık gölgesi
+                CreateImage("PipShadow", cell, center, new Vector2(x + 1.5f, GaugeY - 6f), new Vector2(34f, width), _barSprite, new Color(0f, 0f, 0f, 0.5f))
+                    .rectTransform.localEulerAngles = new Vector3(0f, 0f, 90f);
+                Image pip = CreateImage("RocketPip", cell, center, new Vector2(x, GaugeY - 4f), new Vector2(34f, width), _barSprite, _rocketColor);
                 pip.rectTransform.localEulerAngles = new Vector3(0f, 0f, 90f);
                 _rocketPips[i] = pip;
-                CreateImage("Nose", cell, center, new Vector2(x, GaugeY + 14f), new Vector2(width, width * 1.1f), _domeSprite, new Color(0.75f, 0.75f, 0.78f, 1f));
+                CreateImage("Nose", cell, center, new Vector2(x, GaugeY + 15f), new Vector2(width, width * 1.15f), _domeSprite, new Color(0.78f, 0.78f, 0.8f, 1f));
             }
+            Image sheen = CreateImage("Sheen", cell, center, new Vector2(0f, GaugeY), new Vector2(98f, 60f), _rectGlassSprite, Color.white);
+            sheen.type = Image.Type.Sliced;
+            sheen.pixelsPerUnitMultiplier = 2f;
             _rocketText = CreateLcd(cell, "00", "88");
         }
 
         private void BuildSpeedGauge(RectTransform cell)
         {
             var center = new Vector2(0.5f, 0.5f);
-            _speedNeedle = BuildDial(cell, 7, false, new Color(0.97f, 0.95f, 0.88f, 1f), out _);
             _speedDialMax = _aircraft != null ? Mathf.Max(1f, _aircraft.BoostSpeed * _speedDisplayMultiplier * 1.1f) : 400f;
+            RectTransform dial = BuildDialFace(cell, true, out float faceR);
+            AddZone(dial, faceR, 0.08f, 0.62f, new Color(0.4f, 0.85f, 0.45f, 0.8f));
+            AddZone(dial, faceR, 0.62f, 0.9f, _fuelLowColor);
+            AddZone(dial, faceR, 0.9f, 1f, _fuelCriticalColor);
+            AddMajorTicks(dial, faceR, 7, false);
 
-            // Turbo enerjisi: kadranın alt boşluğunda küçük yuvada ince dolum
-            Image slot = CreateImage("BoostSlot", cell, center, new Vector2(0f, GaugeY - 22f), new Vector2(34f, 9f), _lcdSprite, Color.white);
+            // Turbo enerjisi: kadranın alt boşluğunda küçük çukur yuvada ince dolum
+            Image slot = CreateImage("BoostSlot", dial, center, new Vector2(0f, -faceR * 0.5f), new Vector2(30f, 9f), _lcdSprite, Color.white);
             slot.type = Image.Type.Sliced;
-            slot.pixelsPerUnitMultiplier = 4f;
+            slot.pixelsPerUnitMultiplier = LcdBorder / 3f;
             _boostFill = CreateImage("BoostBarFill", slot.rectTransform, Vector2.zero, Vector2.zero, Vector2.zero, _barSprite, _boostColor);
             RectTransform fillRect = _boostFill.rectTransform;
             fillRect.anchorMin = Vector2.zero;
@@ -1171,60 +1232,107 @@ namespace AirfixDogfighter.UI
             _boostFill.fillOrigin = (int)Image.OriginHorizontal.Left;
             _boostFill.fillAmount = 1f;
 
+            FinishDial(dial, faceR, NeedleSpeed, NeedleCream);
             _speedText = CreateLcd(cell, "0000", "8888");
         }
 
-        /// <summary>Analog kadran: prosedürel bezel + taksimatlı cam yüz, büyük çentikler, sivrilen ibre (pivot göbekte),
-        /// kubbe göbek ve en üstte cam parlaması. İbreyi döner.</summary>
-        private RectTransform BuildDial(RectTransform cell, int ticks, bool fuelLabels, Color needleColor, out Image needleImage)
+        /// <summary>Kadran gövdesi: yuvaya düşen yumuşak alt gölge + bezelli yüz (taksimatlı veya düz). faceR = cam yüz yarıçapı.</summary>
+        private RectTransform BuildDialFace(RectTransform cell, bool ticks, out float faceR)
         {
             var center = new Vector2(0.5f, 0.5f);
-            Image face = CreateImage("Dial", cell, center, new Vector2(0f, GaugeY), new Vector2(DialSize, DialSize), _dialSprite, Color.white);
-            RectTransform dial = face.rectTransform;
+            var pos = new Vector2(0f, GaugeY);
+            CreateImage("DialShadow", cell, center, pos + new Vector2(2.5f, -4f), new Vector2(DialSize * 1.16f, DialSize * 1.16f), _softShadowSprite, new Color(0f, 0f, 0f, 0.75f));
+            Image face = CreateImage("Dial", cell, center, pos, new Vector2(DialSize, DialSize), ticks ? _dialSprite : _dialPlainSprite, Color.white);
+            faceR = DialSize * 0.5f * DialFaceFrac;
+            return face.rectTransform;
+        }
 
-            float faceR = DialSize * 0.5f * DialFaceFrac;
-            float r = faceR - 5f;
+        /// <summary>
+        /// Kadran yüzüne basılı renkli bölge yayı (t0…t1, 0 = boş/sol alt, 1 = dolu/sağ alt): Radial360 dolum, üst orijinden
+        /// saat yönünde; görüntü +120° − t0·240° döndürülerek yay başlangıcı ibre açısına hizalanır.
+        /// </summary>
+        private void AddZone(RectTransform dial, float faceR, float t0, float t1, Color color)
+        {
+            float d = faceR * 2f * 0.8f;
+            Image arc = CreateImage("Zone", dial, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(d, d), _zoneRingSprite, color);
+            arc.type = Image.Type.Filled;
+            arc.fillMethod = Image.FillMethod.Radial360;
+            arc.fillOrigin = (int)Image.Origin360.Top;
+            arc.fillClockwise = true;
+            arc.fillAmount = (t1 - t0) * DialHalfSweep * 2f / 360f;
+            arc.rectTransform.localEulerAngles = new Vector3(0f, 0f, DialHalfSweep - t0 * DialHalfSweep * 2f);
+        }
+
+        /// <summary>Büyük taksimatlar (ince ara çizgiler dokuda, her 10°): -120°…+120° arası eşit; yakıtta ilki kırmızı.</summary>
+        private void AddMajorTicks(RectTransform dial, float faceR, int ticks, bool firstRed)
+        {
+            var center = new Vector2(0.5f, 0.5f);
+            float r = faceR - 6.5f;
             for (int i = 0; i < ticks; i++)
             {
                 float t = ticks > 1 ? (float)i / (ticks - 1) : 0f;
                 float a = Mathf.Lerp(DialHalfSweep, -DialHalfSweep, t);
                 var dir = new Vector2(-Mathf.Sin(a * Mathf.Deg2Rad), Mathf.Cos(a * Mathf.Deg2Rad));
-                Color tc = fuelLabels && i == 0 ? _fuelCriticalColor : new Color(0.95f, 0.92f, 0.82f, 0.95f);
-                Image tick = CreateImage("Tick", dial, center, dir * (r - 1f), new Vector2(1.8f, 6f), _solidSprite, tc);
+                Color tc = firstRed && i == 0 ? _fuelCriticalColor : NeedleCream;
+                Image tick = CreateImage("Tick", dial, center, dir * r, new Vector2(2.2f, 8.5f), _solidSprite, tc);
                 tick.rectTransform.localEulerAngles = new Vector3(0f, 0f, a);
             }
-
-            if (fuelLabels)
-            {
-                float lr = r - 10f;
-                float rad = DialHalfSweep * Mathf.Deg2Rad;
-                CreateText("E", dial, center, new Vector2(-Mathf.Sin(rad), Mathf.Cos(rad)) * lr, new Vector2(14f, 14f), "E", 11, TextAnchor.MiddleCenter, _fuelCriticalColor);
-                CreateText("F", dial, center, new Vector2(Mathf.Sin(rad), Mathf.Cos(rad)) * lr, new Vector2(14f, 14f), "F", 11, TextAnchor.MiddleCenter, new Color(0.95f, 0.92f, 0.82f, 1f));
-            }
-
-            // İbre gölgesi + ibre (doku 32×128, pivot 26/128 = göbek)
-            float len = r + 4f;
-            float w = len * 0.25f;
-            // Dönen kap: önce gölge, sonra ibre (UI'da çocuklar sırayla çizilir; ikisi birlikte döner)
-            RectTransform needle = CreateRect("NeedlePivot", dial, center, Vector2.zero, new Vector2(w, len));
-            needle.pivot = new Vector2(0.5f, 26f / 128f);
-            needle.anchoredPosition = Vector2.zero;
-            CreateImage("NeedleShadow", needle, center, new Vector2(1.2f, -1.6f), new Vector2(w, len), _needleSprite, new Color(0f, 0f, 0f, 0.5f));
-            needleImage = CreateImage("Needle", needle, center, Vector2.zero, new Vector2(w, len), _needleSprite, needleColor);
-            needle.localEulerAngles = new Vector3(0f, 0f, DialHalfSweep);
-            CreateImage("Hub", dial, center, Vector2.zero, new Vector2(11f, 11f), _domeSprite, _cockpitGold);
-            CreateImage("Glass", dial, center, Vector2.zero, new Vector2(faceR * 2f, faceR * 2f), _glassSprite, Color.white);
-            return needle;
         }
 
-        /// <summary>Hücrenin altında pirinç çerçeveli çukur LCD yuvası: sönük segment izi ("8888") + amber rakamlar.</summary>
+        /// <summary>
+        /// Kadranı tamamlar (üstten sırayla): ibre gölgesi (ayrı pivot, sabit sağ-alt ofset — ibreyle birlikte döner ama
+        /// ofseti ekran uzayında kalır) → mızrak ibre (dokuda sırt ışığı, karşı ağırlıklı kuyruk) → pirinç halka + çelik göbek
+        /// kapağı → bezel iç gölgesi → cam. İbre durumu _needles[index]'e kaydedilir; açılışta 0'dan değerine "uyanır".
+        /// </summary>
+        private Image FinishDial(RectTransform dial, float faceR, int index, Color needleColor)
+        {
+            var center = new Vector2(0.5f, 0.5f);
+            float len = faceR * 0.9f;                                   // göbekten uca
+            float h = len * NeedleTexH / (NeedleTexH - 2f - NeedlePivotPx);
+            float w = h * 0.25f;
+            var pivot = new Vector2(0.5f, NeedlePivotPx / NeedleTexH);
+
+            RectTransform shadowPivot = CreateRect("NeedleShadowPivot", dial, center, new Vector2(1.8f, -2.6f), new Vector2(w, h));
+            shadowPivot.pivot = pivot;
+            shadowPivot.anchoredPosition = new Vector2(1.8f, -2.6f);
+            CreateImage("NeedleShadow", shadowPivot, center, Vector2.zero, new Vector2(w, h), _needleShadowSprite, new Color(0f, 0f, 0f, 0.6f));
+
+            RectTransform needle = CreateRect("NeedlePivot", dial, center, Vector2.zero, new Vector2(w, h));
+            needle.pivot = pivot;
+            needle.anchoredPosition = Vector2.zero;
+            Image image = CreateImage("Needle", needle, center, Vector2.zero, new Vector2(w, h), _needleSprite, needleColor);
+
+            CreateImage("HubRing", dial, center, Vector2.zero, new Vector2(15f, 15f), _domeSprite, _cockpitGold);
+            CreateImage("HubCap", dial, center, Vector2.zero, new Vector2(8f, 8f), _domeSprite, new Color(0.32f, 0.33f, 0.35f, 1f));
+            CreateImage("Shade", dial, center, Vector2.zero, new Vector2(faceR * 2f, faceR * 2f), _dialShadeSprite, Color.white);
+            CreateImage("Glass", dial, center, Vector2.zero, new Vector2(faceR * 2f, faceR * 2f), _glassSprite, Color.white);
+
+            // Gölge pivotu ibreyle aynı açıda döner: NeedleState iki dönüşü birlikte yazar (Rect = ibre, gölge alt öğe değil)
+            needle.localEulerAngles = shadowPivot.localEulerAngles = new Vector3(0f, 0f, DialHalfSweep);
+            _needles[index] = new NeedleState { Rect = needle, Shadow = shadowPivot, Angle = DialHalfSweep, Target = DialHalfSweep, Written = DialHalfSweep };
+            return image;
+        }
+
+        /// <summary>Kokpit camında kayan çapraz ışık yansıması: kırpılmış (RectMask2D) kendi alt Canvas'ı; başlangıçta gizli.</summary>
+        private void BuildGlint()
+        {
+            var center = new Vector2(0.5f, 0.5f);
+            RectTransform clip = CreateRect("GlassGlint", _cockpit, center, new Vector2(0f, -1f), new Vector2(CockpitWidth - 44f, CellHeight));
+            clip.gameObject.AddComponent<Canvas>();
+            clip.gameObject.AddComponent<RectMask2D>();
+            _glint = CreateImage("Streak", clip, center, Vector2.zero, new Vector2(120f, CockpitHeight * 1.7f), _glintSprite, new Color(1f, 0.97f, 0.9f, 0.2f)).rectTransform;
+            _glint.localEulerAngles = new Vector3(0f, 0f, -26f);
+            _glint.gameObject.SetActive(false);
+        }
+
+        /// <summary>Hücrenin altında pirinç pah çerçeveli çukur LCD yuvası: sönük segment izi ("8888") + amber rakamlar.</summary>
         private Text CreateLcd(RectTransform cell, string initial, string ghost)
         {
             const float w = 100f, h = 28f;
             var center = new Vector2(0.5f, 0.5f);
             Image box = CreateImage("Lcd", cell, center, new Vector2(0f, LcdY), new Vector2(w, h), _lcdSprite, Color.white);
             box.type = Image.Type.Sliced;
-            box.pixelsPerUnitMultiplier = 1.4f;
+            box.pixelsPerUnitMultiplier = LcdBorder / 9f;
             Color ghostColor = _lcdColor;
             ghostColor.a = 0.08f;
             CreateText("Ghost", box.rectTransform, center, Vector2.zero, new Vector2(w, h), ghost, 23, TextAnchor.MiddleCenter, ghostColor);
@@ -1287,6 +1395,7 @@ namespace AirfixDogfighter.UI
             _enemyBlips = CreateBlips(layer, RadarEnemyBlips, _triangleSprite, 17f, new Color(1f, 0.16f, 0.12f, 1f));
 
             BuildPlaneSilhouette(_radarRoot, Vector2.zero, 0.42f, new Color(0.85f, 1f, 0.9f, 1f));
+            CreateImage("Shade", _radarRoot, center, Vector2.zero, new Vector2(screen, screen), _dialShadeSprite, Color.white);
             CreateImage("Glass", _radarRoot, center, Vector2.zero, new Vector2(screen, screen), _glassSprite, Color.white);
             CreateImage("Bezel", _radarRoot, center, Vector2.zero, new Vector2(s, s), _radarBezelSprite, Color.white);
 
@@ -1297,6 +1406,10 @@ namespace AirfixDogfighter.UI
             shadow.effectDistance = new Vector2(1f, -1f);
             _radarNorthLabel = north.rectTransform;
 
+            // Pirinç pah çerçeveli küçük isim plakası
+            Image plate = CreateImage("LabelPlate", _radarRoot, new Vector2(0.5f, 0f), new Vector2(0f, -8f), new Vector2(76f, 22f), _lcdSprite, Color.white);
+            plate.type = Image.Type.Sliced;
+            plate.pixelsPerUnitMultiplier = LcdBorder / 7f;
             Text label = CreateText("Label", _radarRoot, new Vector2(0.5f, 0f), new Vector2(0f, -8f), new Vector2(120f, 18f), "RADAR", 13, TextAnchor.MiddleCenter, _cockpitGold);
             var labelShadow = label.gameObject.AddComponent<Shadow>();
             labelShadow.effectColor = new Color(0f, 0f, 0f, 0.85f);
@@ -1695,9 +1808,16 @@ namespace AirfixDogfighter.UI
 
         private static readonly Vector3 ArtLight = new Vector3(-0.42f, 0.62f, 0.66f).normalized;   // sol üstten ışık
 
+        private const float PanelBorder = 104f;    // panel dokusu 9-dilim kenarı (px)
+        private const float WellBorder = 44f;
+        private const float LcdBorder = 26f;
+        private const float NeedleTexH = 256f;
+        private const float NeedlePivotPx = 52f;   // ibre dokusunda göbek (dönme ekseni) yüksekliği
+
         private Sprite _panelSprite, _wellSprite, _dialSprite, _dialPlainSprite, _glassSprite, _lcdSprite, _barSprite;
-        private Sprite _needleSprite, _domeSprite, _radarBezelSprite, _radarScreenSprite, _radarSweepSprite;
+        private Sprite _needleSprite, _needleShadowSprite, _domeSprite, _radarBezelSprite, _radarScreenSprite, _radarSweepSprite;
         private Sprite _glowSprite, _triangleSprite, _diamondSprite;
+        private Sprite _dialShadeSprite, _softShadowSprite, _zoneRingSprite, _glintSprite, _rectGlassSprite;
 
         private Sprite ArtSprite(Texture2D tex, Vector4 border)
         {
@@ -1709,14 +1829,20 @@ namespace AirfixDogfighter.UI
 
         private void CreateCockpitArt()
         {
-            _panelSprite = ArtSprite(BuildPanelTexture(), new Vector4(52f, 52f, 52f, 52f));
-            _wellSprite = ArtSprite(BuildWellTexture(), new Vector4(44f, 44f, 44f, 44f));
+            _panelSprite = ArtSprite(BuildPanelTexture(), Vector4.one * PanelBorder);
+            _wellSprite = ArtSprite(BuildWellTexture(), Vector4.one * WellBorder);
             _dialSprite = ArtSprite(BuildDialTexture(true), Vector4.zero);
             _dialPlainSprite = ArtSprite(BuildDialTexture(false), Vector4.zero);
             _glassSprite = ArtSprite(BuildGlassTexture(), Vector4.zero);
-            _lcdSprite = ArtSprite(BuildLcdTexture(), new Vector4(14f, 14f, 14f, 14f));
+            _dialShadeSprite = ArtSprite(BuildDialShadeTexture(), Vector4.zero);
+            _softShadowSprite = ArtSprite(BuildSoftShadowTexture(), Vector4.zero);
+            _zoneRingSprite = ArtSprite(BuildZoneRingTexture(), Vector4.zero);
+            _glintSprite = ArtSprite(BuildGlintTexture(), Vector4.zero);
+            _rectGlassSprite = ArtSprite(BuildRectGlassTexture(), new Vector4(20f, 20f, 20f, 20f));
+            _lcdSprite = ArtSprite(BuildLcdTexture(), Vector4.one * LcdBorder);
             _barSprite = ArtSprite(BuildBarTexture(), new Vector4(3f, 3f, 3f, 3f));
-            _needleSprite = ArtSprite(BuildNeedleTexture(), Vector4.zero);
+            _needleSprite = ArtSprite(BuildNeedleTexture(false), Vector4.zero);
+            _needleShadowSprite = ArtSprite(BuildNeedleTexture(true), Vector4.zero);
             _domeSprite = ArtSprite(BuildDomeTexture(), Vector4.zero);
             _radarBezelSprite = ArtSprite(BuildRadarBezelTexture(), Vector4.zero);
             _radarScreenSprite = ArtSprite(BuildRadarScreenTexture(), Vector4.zero);
@@ -1763,67 +1889,103 @@ namespace AirfixDogfighter.UI
             return 0.28f + 0.72f * diff + spec * 0.8f;
         }
 
+        /// <summary>Pah / profil gölgelemesi: normal → (yaygın 0–1, speküler).</summary>
+        private static float Shade(Vector3 n, float specPower, out float spec)
+        {
+            n.Normalize();
+            spec = Mathf.Pow(Mathf.Max(0f, Vector3.Dot(Vector3.Reflect(-ArtLight, n), Vector3.forward)), specPower);
+            return Mathf.Max(0f, Vector3.Dot(n, ArtLight));
+        }
+
+        /// <summary>Yıldız (Phillips) başlı vida: havşa halkası (çukur: ışığa bakan iç kenar gölgede) + kubbe baş + çapraz yarık.</summary>
+        private static Color Screw(Color body, float dx, float dy, float radius, Color metal)
+        {
+            float r = Mathf.Sqrt(dx * dx + dy * dy);
+            if (r > radius + 4.5f) return body;
+            float ring = (1f - Sstep(radius + 1.5f, radius + 4.5f, r)) * Sstep(radius - 1.5f, radius + 0.5f, r);
+            float side = r > 0.01f ? (dx * ArtLight.x + dy * ArtLight.y) / r : 0f;
+            float ringL = 0.45f - side * 0.3f;
+            body = Color.Lerp(body, new Color(body.r * ringL, body.g * ringL, body.b * ringL, body.a), ring);
+            float lum = DomeLight(dx, dy, radius, out float cov);
+            if (cov <= 0f) return body;
+            float slot = Mathf.Min(Mathf.Abs(dx), Mathf.Abs(dy));
+            float cross = (1f - Sstep(radius * 0.08f, radius * 0.16f, slot)) * (1f - Sstep(radius * 0.55f, radius * 0.7f, r));
+            lum *= 1f - cross * 0.75f;
+            return Color.Lerp(body, new Color(metal.r * lum, metal.g * lum, metal.b * lum, body.a), cov);
+        }
+
+        private static readonly Color SteelScrew = new Color(0.68f, 0.69f, 0.72f, 1f);
+        private static readonly Color BrassScrew = new Color(0.84f, 0.64f, 0.36f, 1f);
+
         /// <summary>
-        /// 512×256 kokpit gövdesi (9-dilim, kenar 52): yumuşak alt gölge, yuvarlatılmış antrasit çelik, yatay fırçalanmış
-        /// metal + ince karbon dokusu, sol üstten ışık alan eğimli kenar, içte ince sıcak pirinç çizgi + oluk, köşe perçinleri.
+        /// 1024×384 kokpit gövdesi (9-dilim, kenar 104): geniş yumuşak alt gölge; yatay fırçalanmış antrasit çelik + anizotropik
+        /// parlama bandı; yuvarlatılmış pah (SDF gradyanından normal, kenara doğru dikleşir; sol üst ışıkta speküler kenar
+        /// çizgisi, sağ altta gölge); içte pirinç kakma + koyu oyuk (ışık alan alt dudaklı); yıldız başlı çelik köşe vidaları.
         /// </summary>
         private static Texture2D BuildPanelTexture()
         {
-            const int W = 512, H = 256;
-            const float m = 14f, rad = 30f;
+            const int W = 1024, H = 384;
+            const float m = 26f, rad = 60f, bevelW = 22f;
+            const float x0 = m, y0 = m, x1 = W - m, y1 = H - m;
             var px = new Color32[W * H];
             for (int y = 0; y < H; y++)
             {
-                float fy = y + 0.5f;
-                float streakRow = Hash(7, y) * 0.6f + Hash(11, y / 3) * 0.4f;
+                float fy = y + 0.5f, v = fy / H;
+                float streak = Hash(7, y) * 0.5f + Hash(11, y / 3) * 0.3f + Hash(13, y / 11) * 0.2f;
                 for (int x = 0; x < W; x++)
                 {
                     float fx = x + 0.5f;
-                    float d = RoundedRectSdf(fx, fy, m, m, W - m, H - m, rad);
-                    float sd = RoundedRectSdf(fx, fy + 5f, m, m, W - m, H - m, rad);
-                    var shadow = new Color(0f, 0f, 0f, (1f - Sstep(-6f, 13f, sd)) * 0.6f);
+                    float d = RoundedRectSdf(fx, fy, x0, y0, x1, y1, rad);
+                    float sd = RoundedRectSdf(fx - 3f, fy + 10f, x0, y0, x1, y1, rad);
+                    var shadow = new Color(0f, 0f, 0f, (1f - Sstep(-14f, 24f, sd)) * 0.72f);
                     float bodyA = 1f - Sstep(-0.8f, 0.8f, d);
-                    Color c = shadow;
-                    if (bodyA > 0f)
+                    if (bodyA <= 0f) { px[y * W + x] = shadow; continue; }
+                    float inside = -d;
+
+                    float l = 0.115f + (streak - 0.5f) * 0.04f + (Hash(x / 6, y) - 0.5f) * 0.016f + (v - 0.5f) * 0.04f;
+                    float u = fx / W;
+                    float band = Mathf.Exp(-((v - 0.72f) * (v - 0.72f)) / 0.006f) * (0.65f + 0.35f * Mathf.Sin(u * 5.5f + 0.8f));
+                    l += band * 0.055f * (0.7f + 0.6f * streak);
+
+                    float spec = 0f;
+                    if (inside < bevelW)
                     {
-                        float inside = -d;
-                        // Fırçalanmış çelik + karbon örgüsü (45° ince damalı, çok hafif)
-                        float l = 0.105f + (streakRow - 0.5f) * 0.035f + (Hash(x / 5, y) - 0.5f) * 0.018f;
-                        bool weave = (((x + y) / 6) & 1) == ((((x - y) & 0x7FFF) / 6) & 1);
-                        l += weave ? 0.006f : -0.006f;
-                        l += (fy / H - 0.5f) * 0.035f;
-                        // Eğimli kenar: SDF gradyanı ≈ dış normal, ışık sol üstten
-                        float gx = RoundedRectSdf(fx + 1f, fy, m, m, W - m, H - m, rad) - d;
-                        float gy = RoundedRectSdf(fx, fy + 1f, m, m, W - m, H - m, rad) - d;
-                        float bevel = 1f - Sstep(0f, 9f, inside);
-                        l += (gx * ArtLight.x + gy * ArtLight.y) * bevel * 0.16f;
-                        // Oluk (koyu) + ince pirinç çizgi
-                        float groove = 1f - Sstep(0.4f, 1.6f, Mathf.Abs(inside - 12f));
-                        l *= 1f - groove * 0.55f;
-                        var body = new Color(l * 0.96f, l, l * 1.06f, 0.96f * bodyA);
-                        float brass = (1f - Sstep(0.5f, 1.3f, Mathf.Abs(inside - 9.5f))) * 0.95f;
-                        body = Color.Lerp(body, new Color(0.84f, 0.64f, 0.32f, body.a), brass);
-                        // Köşe perçinleri
-                        float rx = fx < W * 0.5f ? m + 22f : W - m - 22f;
-                        float ry = fy < H * 0.5f ? m + 22f : H - m - 22f;
-                        float lum = DomeLight(fx - rx, fy - ry, 6.5f, out float cov);
-                        float ring = (1f - Sstep(6.5f, 9f, Mathf.Sqrt((fx - rx) * (fx - rx) + (fy - ry) * (fy - ry)))) * (1f - cov);
-                        body = Color.Lerp(body, new Color(body.r * 0.45f, body.g * 0.45f, body.b * 0.45f, body.a), ring * 0.8f);
-                        body = Color.Lerp(body, new Color(0.8f * lum, 0.64f * lum, 0.4f * lum, body.a), cov);
-                        c = Over(shadow, body);
+                        float gx = (RoundedRectSdf(fx + 1f, fy, x0, y0, x1, y1, rad) - RoundedRectSdf(fx - 1f, fy, x0, y0, x1, y1, rad)) * 0.5f;
+                        float gy = (RoundedRectSdf(fx, fy + 1f, x0, y0, x1, y1, rad) - RoundedRectSdf(fx, fy - 1f, x0, y0, x1, y1, rad)) * 0.5f;
+                        float s = 1f - inside / bevelW;
+                        float slope = s * s * 2.2f;
+                        float diff = Shade(new Vector3(gx * slope, gy * slope, 1f), 28f, out spec);
+                        l *= (0.35f + 0.95f * diff) / (0.35f + 0.95f * ArtLight.z);
+                        spec *= 1f - s * 0.3f;
                     }
-                    px[y * W + x] = c;
+
+                    float groove = 1f - Sstep(0.6f, 2f, Mathf.Abs(inside - 34f));
+                    l *= 1f - groove * 0.65f;
+                    l += (1f - Sstep(0.3f, 1.2f, Mathf.Abs(inside - 36.5f))) * 0.05f;
+                    var body = new Color(l * 0.95f + spec * 0.75f, l + spec * 0.75f, l * 1.07f + spec * 0.7f, 0.97f * bodyA);
+                    float brass = (1f - Sstep(0.5f, 1.4f, Mathf.Abs(inside - 28f))) * 0.95f;
+                    float bl = 0.7f + 0.5f * band + spec;
+                    body = Color.Lerp(body, new Color(0.82f * bl, 0.62f * bl, 0.3f * bl, body.a), brass);
+
+                    float rx = fx < W * 0.5f ? x0 + 56f : x1 - 56f;
+                    float ry = fy < H * 0.5f ? y0 + 56f : y1 - 56f;
+                    body = Screw(body, fx - rx, fy - ry, 12f, SteelScrew);
+                    px[y * W + x] = Over(shadow, body);
                 }
             }
             return MakeUiTexture("HUD_CockpitPanel", W, H, px);
         }
 
-        /// <summary>256×256 gösterge yuvası (9-dilim, kenar 44): derin siyah çukur, üstten iç gölge, merkezde sıcak arka
-        /// aydınlatma, alt kenarda ışık yakalayan ince pirinç dudak, üst yarıda çok hafif cam parlaması.</summary>
+        /// <summary>
+        /// 256×256 gösterge yuvası (9-dilim, kenar 44): kabarık çelik çerçeve (torus profili: dış yarı dışa, iç yarı içe eğik;
+        /// speküler) + iç kenarda pirinç boncuk; derin koyu çukur, merkezde sıcak arka aydınlatma. Çerçeve çukura gerçek
+        /// gölge düşürür (nokta ışığa doğru kaydırılıp çerçeveye çarpıyor mu), kenarda temas kararması (AO).
+        /// </summary>
         private static Texture2D BuildWellTexture()
         {
             const int S = 256;
-            const float m = 4f, rad = 24f;
+            const float m = 4f, rad = 26f, frame = 11f;
+            const float x0 = m, x1 = S - m;
             var px = new Color32[S * S];
             for (int y = 0; y < S; y++)
             {
@@ -1831,24 +1993,36 @@ namespace AirfixDogfighter.UI
                 for (int x = 0; x < S; x++)
                 {
                     float fx = x + 0.5f;
-                    float d = RoundedRectSdf(fx, fy, m, m, S - m, S - m, rad);
+                    float d = RoundedRectSdf(fx, fy, x0, x0, x1, x1, rad);
                     float a = 1f - Sstep(-0.8f, 0.8f, d);
                     if (a <= 0f) { px[y * S + x] = default; continue; }
                     float inside = -d;
-                    float u = fx / S - 0.5f, v = fy / S - 0.5f;
-                    float glow = Mathf.Exp(-(u * u * 5f + v * v * 4f) * 4f);
-                    float r = 0.03f + glow * 0.07f, g = 0.028f + glow * 0.055f, b = 0.026f + glow * 0.035f;
-                    // İç gölge: üst ve sol kenarlar daha koyu (çukur derinliği)
-                    float depth = (1f - Sstep(0f, 16f, inside)) * (0.5f + 0.5f * Mathf.Clamp01(v * 2f + 0.5f));
-                    r *= 1f - depth * 0.8f; g *= 1f - depth * 0.8f; b *= 1f - depth * 0.8f;
-                    // Dudak: alt kenarda pirinç, üstte koyu
-                    float lip = 1f - Sstep(0.6f, 2.2f, inside);
-                    float lipLight = Mathf.Clamp01(0.35f - v * 1.4f);
-                    var c = new Color(r, g, b, 0.93f * a);
-                    c = Color.Lerp(c, new Color(0.62f * lipLight + 0.05f, 0.47f * lipLight + 0.04f, 0.24f * lipLight + 0.03f, c.a), lip);
-                    // Cam parlaması
-                    float sheen = Sstep(0.05f, 0.45f, v) * 0.045f * (1f - lip);
-                    c.r += sheen; c.g += sheen; c.b += sheen;
+                    Color c;
+                    if (inside < frame)
+                    {
+                        float gx = (RoundedRectSdf(fx + 1f, fy, x0, x0, x1, x1, rad) - RoundedRectSdf(fx - 1f, fy, x0, x0, x1, x1, rad)) * 0.5f;
+                        float gy = (RoundedRectSdf(fx, fy + 1f, x0, x0, x1, x1, rad) - RoundedRectSdf(fx, fy - 1f, x0, x0, x1, x1, rad)) * 0.5f;
+                        float t = inside / frame;
+                        float nr = Mathf.Cos(t * Mathf.PI) * 1.1f;
+                        float diff = Shade(new Vector3(gx * nr, gy * nr, 0.6f + Mathf.Sin(t * Mathf.PI) * 0.6f), 24f, out float spec);
+                        float l = 0.06f + 0.32f * diff + (Hash(x, y / 2) - 0.5f) * 0.02f;
+                        c = new Color(l * 0.95f + spec * 0.6f, l + spec * 0.6f, l * 1.06f + spec * 0.55f, a);
+                        float bead = (1f - Sstep(0.3f, 1.1f, Mathf.Abs(inside - (frame - 1.4f)))) * 0.9f;
+                        float bl = 0.45f + 0.9f * diff + spec;
+                        c = Color.Lerp(c, new Color(0.8f * bl, 0.6f * bl, 0.3f * bl, a), bead);
+                    }
+                    else
+                    {
+                        float u = fx / S - 0.5f, v = fy / S - 0.5f;
+                        float glow = Mathf.Exp(-(u * u * 5f + v * v * 4f) * 4f);
+                        float r = 0.026f + glow * 0.075f, g = 0.025f + glow * 0.058f, b = 0.024f + glow * 0.036f;
+                        float qInside = -RoundedRectSdf(fx + ArtLight.x * 14f, fy + ArtLight.y * 14f, x0, x0, x1, x1, rad);
+                        float shadow = 1f - Sstep(frame - 2f, frame + 6f, qInside);
+                        float ao = 1f - Sstep(frame, frame + 10f, inside);
+                        float k = Mathf.Clamp01(1f - shadow * 0.78f - ao * 0.3f);
+                        float sheen = Sstep(0.08f, 0.45f, v) * 0.03f;
+                        c = new Color(r * k + sheen, g * k + sheen, b * k + sheen, 0.95f * a);
+                    }
                     px[y * S + x] = c;
                 }
             }
@@ -1856,13 +2030,13 @@ namespace AirfixDogfighter.UI
         }
 
         /// <summary>
-        /// 256×256 analog kadran: fırçalanmış koyu çelik bezel (torus gölgelemesi, sol üst ışık, parlama), 4 pirinç vida,
-        /// iç dudak gölgesi; koyu cam yüz: kenardan sıcak arka aydınlatma, üstte bezel gölgesi. ticks: -120°…+120° arasında
-        /// her 12°'de ince krem taksimat (büyük çentikler UI'da ibreyle birlikte çizilir).
+        /// 384×384 analog kadran. Bezel profili: iç basamak (koyu, içe dik) → parlatılmış eşmerkezli fırçalı pah → tırtıklı
+        /// yuvarlak dış sırt (teğetsel normal salınımı); yüksek speküler; 4 pirinç yıldız başlı vida. Yüz: mat siyah, kenardan
+        /// sıcak arka aydınlatma; ticks: -120°…+120° arası her 10°'de ince krem taksimat + ince taban yayı.
         /// </summary>
         private static Texture2D BuildDialTexture(bool ticks)
         {
-            const int S = 256;
+            const int S = 384;
             float half = S * 0.5f, R = half - 2f, Ri = half * DialFaceFrac;
             var px = new Color32[S * S];
             for (int y = 0; y < S; y++)
@@ -1877,48 +2051,48 @@ namespace AirfixDogfighter.UI
                     Color c;
                     if (r >= Ri)
                     {
-                        // Bezel: içte içe, dışta dışa bakan yuvarlak profil
                         float t = Mathf.Clamp01((r - Ri) / (R - Ri));
-                        float nr = -Mathf.Cos(t * Mathf.PI), nz = Mathf.Sin(t * Mathf.PI) + 0.25f;
-                        var n = new Vector3(dirx * nr, diry * nr, nz).normalized;
-                        float diff = Mathf.Max(0f, Vector3.Dot(n, ArtLight));
-                        float spec = Mathf.Pow(Mathf.Max(0f, Vector3.Dot(Vector3.Reflect(-ArtLight, n), Vector3.forward)), 18f);
                         float ang = Mathf.Atan2(dy, dx);
-                        float brushed = (Hash((int)(ang * 180f), (int)(r * 0.5f)) - 0.5f) * 0.05f;
-                        float l = 0.12f + 0.42f * diff + brushed;
-                        c = new Color(l * 0.95f + spec * 0.7f, l * 0.97f + spec * 0.7f, l * 1.04f + spec * 0.65f, outerA);
-                        // Pirinç vidalar (45°, 135°, 225°, 315°)
-                        float mid = (R + Ri) * 0.5f, k = mid * 0.70710678f;
-                        float sx = dx < 0f ? -k : k, sy = dy < 0f ? -k : k;
-                        float lum = DomeLight(dx - sx, dy - sy, (R - Ri) * 0.34f, out float cov);
-                        if (cov > 0f)
+                        float nr, knurl = 0f;
+                        if (t < 0.14f) nr = -1.2f;
+                        else if (t < 0.62f) nr = Mathf.Lerp(-0.55f, 0.1f, (t - 0.14f) / 0.48f);
+                        else
                         {
-                            float slot = 1f - Sstep(0.5f, 1.2f, Mathf.Abs((dx - sx) * 0.7071f - (dy - sy) * 0.7071f));
-                            lum *= 1f - slot * 0.65f;
-                            c = Color.Lerp(c, new Color(0.82f * lum, 0.63f * lum, 0.36f * lum, outerA), cov);
+                            float k = (t - 0.62f) / 0.38f;
+                            nr = Mathf.Sin(k * Mathf.PI * 0.5f) * 1.3f;
+                            knurl = Mathf.Sin(ang * 72f) * 0.45f * Mathf.Sin(k * Mathf.PI);
                         }
+                        float diff = Shade(new Vector3(dirx * nr - diry * knurl, diry * nr + dirx * knurl, 1f), 36f, out float spec);
+                        float brushed = (Hash(3, (int)(r * 1.3f)) - 0.5f) * 0.06f + (Hash((int)((ang + 4f) * 40f), (int)(r * 1.3f)) - 0.5f) * 0.02f;
+                        float l = 0.1f + 0.46f * diff + brushed;
+                        if (t < 0.14f) l *= 0.4f;
+                        c = new Color(l * 0.95f + spec * 0.85f, l * 0.97f + spec * 0.85f, l * 1.04f + spec * 0.8f, outerA);
+                        float mid = Ri + (R - Ri) * 0.38f, km = mid * 0.70710678f;
+                        float sx = dx < 0f ? -km : km, sy = dy < 0f ? -km : km;
+                        c = Screw(c, dx - sx, dy - sy, (R - Ri) * 0.17f, BrassScrew);
                     }
                     else
                     {
                         float rn = r / Ri;
-                        float back = Sstep(0.45f, 0.98f, rn) * 0.11f + (1f - rn) * 0.025f;
-                        float lipShadow = Sstep(0.84f, 1f, rn) * Mathf.Clamp01(diry * 0.8f + 0.35f);
-                        float rr = 0.018f + back * 1.0f, gg = 0.02f + back * 0.82f, bb = 0.022f + back * 0.5f;
-                        float shade = 1f - lipShadow * 0.75f;
-                        c = new Color(rr * shade, gg * shade, bb * shade, 1f);
+                        float back = Sstep(0.45f, 0.98f, rn) * 0.1f + (1f - rn) * 0.022f;
+                        float grain = (Hash(x, y) - 0.5f) * 0.006f;
+                        c = new Color(0.016f + back + grain, 0.018f + back * 0.82f + grain, 0.02f + back * 0.5f + grain, 1f);
                         if (ticks)
                         {
                             float a = Mathf.Atan2(-dx, dy) * Mathf.Rad2Deg;   // CCW, 0 = yukarı
-                            if (Mathf.Abs(a) <= DialHalfSweep + 1f && rn > 0.8f && rn < 0.93f)
+                            if (Mathf.Abs(a) <= DialHalfSweep + 1f)
                             {
-                                float nearest = Mathf.Round(a / 12f) * 12f;
-                                float dist = Mathf.Abs(a - nearest) * Mathf.Deg2Rad * r;
-                                float ta = 1f - Sstep(0.45f, 1.25f, dist);
-                                c = Color.Lerp(c, new Color(0.86f, 0.82f, 0.7f, 1f), ta * 0.85f);
+                                if (rn > 0.86f && rn < 0.935f)
+                                {
+                                    float nearest = Mathf.Round(a / 10f) * 10f;
+                                    float dist = Mathf.Abs(a - nearest) * Mathf.Deg2Rad * r;
+                                    c = Color.Lerp(c, new Color(0.88f, 0.84f, 0.72f, 1f), (1f - Sstep(0.6f, 1.5f, dist)) * 0.85f);
+                                }
+                                float baseLine = 1f - Sstep(0.5f, 1.4f, Mathf.Abs(r - Ri * 0.94f));
+                                c = Color.Lerp(c, new Color(0.8f, 0.76f, 0.64f, 1f), baseLine * 0.6f);
                             }
                         }
-                        // Bezel ile cam arasında ince koyu dudak
-                        c = Color.Lerp(c, new Color(0f, 0f, 0f, 1f), 1f - Sstep(0f, 2.5f, Ri - r));
+                        c = Color.Lerp(c, new Color(0f, 0f, 0f, 1f), 1f - Sstep(0f, 3f, Ri - r));
                     }
                     px[y * S + x] = c;
                 }
@@ -1926,8 +2100,52 @@ namespace AirfixDogfighter.UI
             return MakeUiTexture(ticks ? "HUD_Dial" : "HUD_DialPlain", S, S, px);
         }
 
-        /// <summary>256×256 cam üst katmanı (ibre ve blip'lerin üstünde): sol üstte yumuşak hilal parlaması, sağ altta ince kenar yansıması.</summary>
+        /// <summary>
+        /// 384×384 gösterge camı (ibre ve blip'lerin üstünde, beyaz/saydam): Fresnel kenar (sol üstte güçlü), pencere kayıtlı
+        /// sol üst hilal yansıması, iki çapraz parlama şeridi, keskin sıcak nokta + halesi, sağ altta ince ikincil yansıma.
+        /// </summary>
         private static Texture2D BuildGlassTexture()
+        {
+            const int S = 384;
+            float half = S * 0.5f, R = half - 1f;
+            var px = new Color32[S * S];
+            for (int y = 0; y < S; y++)
+            {
+                for (int x = 0; x < S; x++)
+                {
+                    float dx = x + 0.5f - half, dy = y + 0.5f - half;
+                    float r = Mathf.Sqrt(dx * dx + dy * dy);
+                    float inside = 1f - Sstep(R - 1.5f, R, r);
+                    if (inside <= 0f) { px[y * S + x] = default; continue; }
+                    float u = dx / R, v = dy / R, rn = r / R;
+
+                    float facing = Mathf.Clamp01((-u * 0.6f + v * 0.8f) * 0.5f + 0.5f);
+                    float edgeT = Sstep(0.7f, 1f, rn);
+                    float fres = edgeT * edgeT * (0.06f + 0.2f * facing);
+
+                    float ox = dx - R * 0.16f, oy = dy + R * 0.22f;
+                    float off = Mathf.Sqrt(ox * ox + oy * oy);
+                    float crescent = Sstep(R * 0.9f, R * 1.02f, off) * Mathf.Clamp01(0.35f + v) * (1f - Sstep(0.96f, 1f, rn));
+                    float ang = Mathf.Atan2(v, u) * Mathf.Rad2Deg;
+                    crescent *= 1f - (1f - Sstep(1.2f, 3.5f, Mathf.Abs(ang - 128f))) * 0.8f;   // pencere kayıtı
+
+                    float dd = (u - v) * 0.70710678f;
+                    float s1 = (dd + 0.34f) / 0.075f, s2 = (dd + 0.13f) / 0.025f;
+                    float streak = (Mathf.Exp(-s1 * s1) * 0.085f + Mathf.Exp(-s2 * s2) * 0.06f) * (1f - Sstep(0.55f, 1f, rn) * 0.6f);
+
+                    float hx = u + 0.42f, hy = v - 0.5f, h2 = hx * hx + hy * hy;
+                    float hot = Mathf.Exp(-h2 / 0.005f) * 0.6f + Mathf.Exp(-h2 / 0.04f) * 0.1f;
+
+                    float low = (1f - Sstep(0f, 0.06f, 1f - rn)) * Mathf.Clamp01((u - v) / 1.4f) * 0.22f;
+                    float a = Mathf.Clamp01(crescent * 0.2f + fres + streak + hot + low + 0.018f) * inside;
+                    px[y * S + x] = Px(1f, 1f, 1f, a);
+                }
+            }
+            return MakeUiTexture("HUD_Glass", S, S, px);
+        }
+
+        /// <summary>256×256 bezel iç gölgesi (siyah/saydam): bezel ışığı keser → yüzün sol üst kenarında hilal gölge + hafif vinyet.</summary>
+        private static Texture2D BuildDialShadeTexture()
         {
             const int S = 256;
             float half = S * 0.5f, R = half - 1f;
@@ -1940,23 +2158,79 @@ namespace AirfixDogfighter.UI
                     float r = Mathf.Sqrt(dx * dx + dy * dy);
                     float inside = 1f - Sstep(R - 1.5f, R, r);
                     if (inside <= 0f) { px[y * S + x] = default; continue; }
-                    // Hilal: ana daire içinde, sağ alta kaydırılmış dairenin dışında
-                    float ox = dx - R * 0.16f, oy = dy + R * 0.22f;
-                    float off = Mathf.Sqrt(ox * ox + oy * oy);
-                    float crescent = Sstep(R * 0.9f, R * 1.02f, off) * Mathf.Clamp01(0.4f + dy / R);
-                    float rim = (1f - Sstep(0f, 5f, R - r)) * Mathf.Clamp01(-(dx + dy) / (R * 1.4f)) * 0.5f;
-                    float a = (crescent * 0.2f + rim * 0.25f + 0.025f) * inside;
-                    px[y * S + x] = Px(1f, 1f, 1f, a);
+                    float qx = dx + ArtLight.x * R * 0.12f, qy = dy + ArtLight.y * R * 0.12f;
+                    float shadow = Sstep(R * 0.93f, R * 1.04f, Mathf.Sqrt(qx * qx + qy * qy));
+                    float rn = r / R;
+                    float a = (shadow * 0.6f + rn * rn * rn * rn * 0.18f) * inside;
+                    px[y * S + x] = Px(0f, 0f, 0f, a);
                 }
             }
-            return MakeUiTexture("HUD_Glass", S, S, px);
+            return MakeUiTexture("HUD_DialShade", S, S, px);
         }
 
-        /// <summary>128×48 LCD/mekanik sayaç yuvası (9-dilim, kenar 14): pirinç çerçeve, çukur siyah cam, üstte iç gölge + hafif yansıma.</summary>
-        private static Texture2D BuildLcdTexture()
+        /// <summary>64×64 yumuşak gölge diski (beyaz; renk/alfa Image.color ile): kadran/raf altı temas gölgesi.</summary>
+        private static Texture2D BuildSoftShadowTexture()
         {
-            const int W = 128, H = 48;
-            const float m = 1.5f, rad = 9f;
+            const int S = 64;
+            float half = S * 0.5f;
+            var px = new Color32[S * S];
+            for (int y = 0; y < S; y++)
+            {
+                for (int x = 0; x < S; x++)
+                {
+                    float dx = x + 0.5f - half, dy = y + 0.5f - half;
+                    float k = 1f - Sstep(0.45f, 1f, Mathf.Sqrt(dx * dx + dy * dy) / (half - 1f));
+                    px[y * S + x] = Px(1f, 1f, 1f, k * k);
+                }
+            }
+            return MakeUiTexture("HUD_SoftShadow", S, S, px);
+        }
+
+        /// <summary>256×256 ince bölge yayı halkası (beyaz, silindirik gölgeli; renk Image.color, dolum Radial360).</summary>
+        private static Texture2D BuildZoneRingTexture()
+        {
+            const int S = 256;
+            float half = S * 0.5f, R = half - 1f, Ri = R * 0.86f;
+            var px = new Color32[S * S];
+            for (int y = 0; y < S; y++)
+            {
+                for (int x = 0; x < S; x++)
+                {
+                    float dx = x + 0.5f - half, dy = y + 0.5f - half;
+                    float r = Mathf.Sqrt(dx * dx + dy * dy);
+                    float a = (1f - Sstep(R - 1.5f, R, r)) * Sstep(Ri, Ri + 1.5f, r);
+                    if (a <= 0f) { px[y * S + x] = default; continue; }
+                    float l = 0.72f + 0.28f * Mathf.Sin(Mathf.Clamp01((r - Ri) / (R - Ri)) * Mathf.PI);
+                    px[y * S + x] = Px(l, l, l, a);
+                }
+            }
+            return MakeUiTexture("HUD_ZoneRing", S, S, px);
+        }
+
+        /// <summary>64×256 cam ışık yansıması şeridi (beyaz): geniş yumuşak ana bant + ince keskin ikincil çizgi, uçlarda söner.</summary>
+        private static Texture2D BuildGlintTexture()
+        {
+            const int W = 64, H = 256;
+            var px = new Color32[W * H];
+            for (int y = 0; y < H; y++)
+            {
+                float v = (y + 0.5f) / H;
+                float fade = Sstep(0f, 0.25f, v) * (1f - Sstep(0.75f, 1f, v));
+                for (int x = 0; x < W; x++)
+                {
+                    float u = (x + 0.5f) / W;
+                    float a = (u - 0.4f) / 0.16f, b = (u - 0.8f) / 0.05f;
+                    px[y * W + x] = Px(1f, 1f, 1f, (Mathf.Exp(-a * a) * 0.85f + Mathf.Exp(-b * b) * 0.6f) * fade);
+                }
+            }
+            return MakeUiTexture("HUD_Glint", W, H, px);
+        }
+
+        /// <summary>128×96 dikdörtgen cam kapak (9-dilim, kenar 20): Fresnel kenar parlaması + üstte yansıma bandı.</summary>
+        private static Texture2D BuildRectGlassTexture()
+        {
+            const int W = 128, H = 96;
+            const float m = 1f, rad = 12f;
             var px = new Color32[W * H];
             for (int y = 0; y < H; y++)
             {
@@ -1965,15 +2239,54 @@ namespace AirfixDogfighter.UI
                 {
                     float fx = x + 0.5f;
                     float d = RoundedRectSdf(fx, fy, m, m, W - m, H - m, rad);
+                    float inside = 1f - Sstep(-0.8f, 0.8f, d);
+                    if (inside <= 0f) { px[y * W + x] = default; continue; }
+                    float rim = (1f - Sstep(0f, 4f, -d)) * (0.1f + 0.12f * v);
+                    float top = Sstep(0.55f, 0.9f, v) * (1f - Sstep(0.9f, 0.97f, v)) * 0.09f;
+                    px[y * W + x] = Px(1f, 1f, 1f, (rim + top + 0.015f) * inside);
+                }
+            }
+            return MakeUiTexture("HUD_RectGlass", W, H, px);
+        }
+
+        /// <summary>
+        /// 256×96 LCD/mekanik sayaç yuvası (9-dilim, kenar 26): pahlı pirinç çerçeve (torus profili, speküler), çukur siyah
+        /// cam; çerçeve cama ışık yönünden gölge düşürür, üstte ince yansıma bandı.
+        /// </summary>
+        private static Texture2D BuildLcdTexture()
+        {
+            const int W = 256, H = 96;
+            const float m = 3f, rad = 18f, frame = 7f;
+            const float x0 = m, y0 = m, x1 = W - m, y1 = H - m;
+            var px = new Color32[W * H];
+            for (int y = 0; y < H; y++)
+            {
+                float fy = y + 0.5f, v = fy / H;
+                for (int x = 0; x < W; x++)
+                {
+                    float fx = x + 0.5f;
+                    float d = RoundedRectSdf(fx, fy, x0, y0, x1, y1, rad);
                     float a = 1f - Sstep(-0.7f, 0.7f, d);
                     if (a <= 0f) { px[y * W + x] = default; continue; }
                     float inside = -d;
-                    float frame = 1f - Sstep(2.2f, 3.2f, inside);
-                    float fl = 0.45f + v * 0.5f;   // pirinç: üst açık, alt koyu
-                    float depth = (1f - Sstep(3f, 10f, inside)) * Mathf.Clamp01(v * 1.6f - 0.2f);
-                    float glass = 0.03f * (1f - depth * 0.8f) + Sstep(0.55f, 0.9f, v) * 0.03f;
-                    var c = new Color(glass * 1.1f, glass, glass * 0.8f, 0.95f * a);
-                    c = Color.Lerp(c, new Color(0.8f * fl, 0.6f * fl, 0.3f * fl, a), frame);
+                    Color c;
+                    if (inside < frame)
+                    {
+                        float gx = (RoundedRectSdf(fx + 1f, fy, x0, y0, x1, y1, rad) - RoundedRectSdf(fx - 1f, fy, x0, y0, x1, y1, rad)) * 0.5f;
+                        float gy = (RoundedRectSdf(fx, fy + 1f, x0, y0, x1, y1, rad) - RoundedRectSdf(fx, fy - 1f, x0, y0, x1, y1, rad)) * 0.5f;
+                        float t = inside / frame;
+                        float nr = Mathf.Cos(t * Mathf.PI) * 1.2f;
+                        float diff = Shade(new Vector3(gx * nr, gy * nr, 0.5f + Mathf.Sin(t * Mathf.PI) * 0.7f), 22f, out float spec);
+                        float bl = 0.3f + 0.85f * diff;
+                        c = new Color(0.85f * bl + spec * 0.7f, 0.64f * bl + spec * 0.65f, 0.32f * bl + spec * 0.5f, a);
+                    }
+                    else
+                    {
+                        float qInside = -RoundedRectSdf(fx + ArtLight.x * 8f, fy + ArtLight.y * 8f, x0, y0, x1, y1, rad);
+                        float shadow = 1f - Sstep(frame - 1f, frame + 5f, qInside);
+                        float glass = 0.032f * (1f - shadow * 0.8f) + Sstep(0.58f, 0.86f, v) * (1f - Sstep(0.86f, 0.95f, v)) * 0.035f;
+                        c = new Color(glass * 1.1f, glass, glass * 0.8f, 0.96f * a);
+                    }
                     px[y * W + x] = c;
                 }
             }
@@ -1994,25 +2307,38 @@ namespace AirfixDogfighter.UI
             return MakeUiTexture("HUD_Bar", W, H, px);
         }
 
-        /// <summary>32×128 ibre (beyaz, renk Image.color ile): kısa kuyruk + incelerek uca giden gövde, ortada sırt ışığı.</summary>
-        private static Texture2D BuildNeedleTexture()
+        /// <summary>
+        /// 64×256 mızrak ibre (beyaz; renk Image.color ile), göbek y = 52: karşı ağırlık diskli koyu kuyruk, incelen gövde,
+        /// sivri mızrak ucu; ortada sırt (sol yüz aydınlık, sağ yüz gölgede). shadow: aynı biçim, 2.5 px yumuşak kenarlı.
+        /// </summary>
+        private static Texture2D BuildNeedleTexture(bool shadow)
         {
-            const int W = 32, H = 128;
-            const float pivotY = 26f;   // RectTransform pivot y = 26/128
+            const int W = 64, H = 256;
+            const float P = NeedlePivotPx, tipStart = H - 46f;
+            float f = shadow ? 2.5f : 0.7f;
             var px = new Color32[W * H];
             for (int y = 0; y < H; y++)
             {
                 float fy = y + 0.5f;
-                float halfW = fy < pivotY ? Mathf.Lerp(4.5f, 6f, fy / pivotY) : Mathf.Lerp(6f, 1.2f, (fy - pivotY) / (H - 2f - pivotY));
+                float halfW = fy < P ? Mathf.Lerp(3.5f, 5.5f, fy / P)
+                    : fy < tipStart ? Mathf.Lerp(5.5f, 3f, (fy - P) / (tipStart - P))
+                    : Mathf.Lerp(3f, 0.15f, (fy - tipStart) / (H - 2f - tipStart));
+                float vertical = Sstep(2f, 4f, fy) * (1f - Sstep(H - 2.5f, H - 1f, fy));
                 for (int x = 0; x < W; x++)
                 {
-                    float dx = Mathf.Abs(x + 0.5f - W * 0.5f);
-                    float a = (1f - Sstep(halfW - 0.8f, halfW + 0.6f, dx)) * (1f - Sstep(H - 2.5f, H - 1f, fy)) * Sstep(0.5f, 2f, fy);
-                    float l = 0.78f + 0.22f * (1f - dx / Mathf.Max(1f, halfW));
+                    float dxs = x + 0.5f - W * 0.5f;
+                    float shaft = (1f - Sstep(halfW - f, halfW + f, Mathf.Abs(dxs))) * vertical;
+                    float cdy = fy - 20f;
+                    float disc = 1f - Sstep(10f - f, 10f + f, Mathf.Sqrt(dxs * dxs + cdy * cdy));
+                    float a = Mathf.Max(shaft, disc);
+                    if (a <= 0f) { px[y * W + x] = default; continue; }
+                    if (shadow) { px[y * W + x] = Px(1f, 1f, 1f, a * 0.9f); continue; }
+                    float l = Mathf.Lerp(1f, 0.66f, Sstep(-0.8f, 0.8f, dxs));
+                    if (fy < P - 4f) l *= disc > shaft ? 0.42f + 0.18f * Mathf.Clamp01(-dxs / 10f + cdy / 10f) : 0.5f;
                     px[y * W + x] = Px(l, l, l, a);
                 }
             }
-            return MakeUiTexture("HUD_Needle", W, H, px);
+            return MakeUiTexture(shadow ? "HUD_NeedleShadow" : "HUD_Needle", W, H, px);
         }
 
         /// <summary>64×64 kubbe (ibre göbeği, perçin): beyaz gölgeli küre + alt gölge halkası, renk Image.color ile.</summary>
@@ -2061,11 +2387,13 @@ namespace AirfixDogfighter.UI
                         float dirx = dx / r, diry = dy / r;
                         float t = Mathf.Clamp01((r - Ri) / (R - Ri));
                         // Profil: iç dudak (dik, koyu) → yassı yüz → yuvarlak dış kenar
-                        float nr = t < 0.12f ? -0.9f : t > 0.8f ? Mathf.Sin((t - 0.8f) / 0.2f * Mathf.PI * 0.5f) : -0.15f + t * 0.2f;
-                        var n = new Vector3(dirx * nr, diry * nr, 1f - Mathf.Abs(nr) * 0.6f).normalized;
-                        float diff = Mathf.Max(0f, Vector3.Dot(n, ArtLight));
-                        float spec = Mathf.Pow(Mathf.Max(0f, Vector3.Dot(Vector3.Reflect(-ArtLight, n), Vector3.forward)), 24f);
+                        float nr = t < 0.12f ? -0.9f : t > 0.8f ? Mathf.Sin((t - 0.8f) / 0.2f * Mathf.PI * 0.5f) * 1.2f : -0.15f + t * 0.2f;
                         float ang = Mathf.Atan2(dy, dx);
+                        // Tırtıklı dış sırt: teğetsel normal salınımı (her biri ışığı ayrı yakalayan ince dişler)
+                        float knurl = t > 0.8f ? Mathf.Sin(ang * 110f) * 0.4f * Mathf.Sin((t - 0.8f) / 0.2f * Mathf.PI) : 0f;
+                        var n = new Vector3(dirx * nr - diry * knurl, diry * nr + dirx * knurl, 1f - Mathf.Abs(nr) * 0.5f).normalized;
+                        float diff = Mathf.Max(0f, Vector3.Dot(n, ArtLight));
+                        float spec = Mathf.Pow(Mathf.Max(0f, Vector3.Dot(Vector3.Reflect(-ArtLight, n), Vector3.forward)), 30f);
                         float brushed = (Hash((int)((ang + 4f) * 400f), (int)(r * 0.7f)) - 0.5f) * 0.045f + (Hash(3, (int)r) - 0.5f) * 0.03f;
                         float l = 0.1f + 0.36f * diff + brushed;
                         if (t < 0.12f) l *= 0.45f;   // derin iç dudak

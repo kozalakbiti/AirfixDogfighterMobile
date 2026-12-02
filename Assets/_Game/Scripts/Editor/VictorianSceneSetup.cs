@@ -2826,6 +2826,17 @@ namespace AirfixDogfighter.EditorTools
 
         private static void CreateTank(Materials m, Transform parent, string name, Vector3 position, float yaw, Vector3 patrolCenter, Vector2 patrolExtents, Material hull, AircraftController player)
         {
+            // 3D model prefab'ı (Airfix/4) varsa onu kullan
+            GameObject model = GroundModelUnits.TryInstantiate(GroundModelKind.Tank, parent, name, position, yaw, player);
+            if (model != null)
+            {
+                var modelSo = new SerializedObject(model.GetComponent<ToyTankAI>());
+                SetVector3(modelSo, "_patrolCenter", patrolCenter);
+                SetVector2(modelSo, "_patrolExtents", patrolExtents);
+                modelSo.ApplyModifiedPropertiesWithoutUndo();
+                return;
+            }
+
             var tank = new GameObject(name);
             tank.transform.SetParent(parent, false);
             tank.transform.SetPositionAndRotation(position, Quaternion.Euler(0f, yaw, 0f));
@@ -2888,6 +2899,8 @@ namespace AirfixDogfighter.EditorTools
         /// <summary>Yeşil plastik maket asker; kök pivotu tabanda.</summary>
         private static void CreateSoldier(Materials m, Transform parent, string name, Vector3 position, float yaw, AircraftController player)
         {
+            if (GroundModelUnits.TryInstantiate(GroundModelKind.Soldier, parent, name, position, yaw, player) != null) return;   // 3D model (Airfix/4)
+
             var soldier = new GameObject(name);
             soldier.transform.SetParent(parent, false);
             soldier.transform.SetPositionAndRotation(position, Quaternion.Euler(0f, yaw, 0f));
@@ -3222,7 +3235,8 @@ namespace AirfixDogfighter.EditorTools
 
             // Oyuncu: pist başında, tekerlekleri üzerinde, hız 0
             Quaternion facing = Quaternion.LookRotation(best.Dir, Vector3.up);
-            Vector3 planePos = best.Start + best.Dir * RunwayPlaneOffset + Vector3.up * (RunwayThickness + PlaneBottomOffset + 0.02f);
+            float surfaceTop = runway.Find(AirfieldChildName) != null ? AirfieldSurface + 0.01f : RunwayThickness;
+            Vector3 planePos = best.Start + best.Dir * RunwayPlaneOffset + Vector3.up * (surfaceTop + PlaneBottomOffset + 0.02f);
             Undo.RecordObject(playerGo.transform, "Move Player To Runway");
             playerGo.transform.SetPositionAndRotation(planePos, facing);
 
@@ -3380,6 +3394,9 @@ namespace AirfixDogfighter.EditorTools
             root.SetPositionAndRotation(plan.Start, Quaternion.LookRotation(plan.Dir, Vector3.up));
             Vector3 ls = library.lossyScale;
             root.localScale = new Vector3(1f / Mathf.Abs(ls.x), 1f / Mathf.Abs(ls.y), 1f / Mathf.Abs(ls.z));   // dünya ölçeği 1
+
+            // Blender maket hava üssü (pist + hangar + kule + rüzgâr tulumu) varsa ve pist 20 birimse onu kullan
+            if (plan.Length >= AirfieldLength - 0.01f && PopulateAirfield(root)) return root;
 
             float L = plan.Length, W = plan.Width, T = RunwayThickness;
             float paintY = T + 0.026f;
@@ -4606,6 +4623,15 @@ namespace AirfixDogfighter.EditorTools
         private static void CreateWarship(Materials m, Transform parent, string name, Vector3 waterPoint, float yaw, float scale, bool destroyer,
             Vector3 patrolCenter, Vector2 patrolExtents, AircraftController player)
         {
+            // Blender ToyWarship prefab'ı (Airfix/6) varsa: ön taret ana silah, arka taret ek taret; kutu gemi kurulmaz
+            GameObject modelShip = TryInstantiateWarship(parent, name, waterPoint, yaw, destroyer, out Transform mTurret, out Transform mBarrel, out Transform mMuzzle);
+            if (modelShip != null)
+            {
+                ConfigureWarshipAi(modelShip.GetComponent<ToyTankAI>(), m, player, mTurret, mBarrel, mMuzzle, destroyer,
+                    new Color(0.46f, 0.5f, 0.54f), patrolCenter, patrolExtents);
+                return;
+            }
+
             Vector3 position = waterPoint + Vector3.down * (0.55f * scale);   // gövdenin yarısı su altında
             GameObject ship = CreateUnitRoot(parent, name, position, yaw, scale, new Vector3(0f, 1.4f, 0f), new Vector3(2.6f, 2.8f, destroyer ? 11.2f : 8.4f));
             Transform t = ship.transform;
@@ -4634,9 +4660,14 @@ namespace AirfixDogfighter.EditorTools
             Part(barrel, PrimitiveType.Cylinder, "Gun", new Vector3(0f, 0f, 1f), new Vector3(90f, 0f, 0f), new Vector3(0.22f, 1f, 0.22f), dark);
             Transform muzzle = Empty(barrel, "Muzzle", new Vector3(0f, 0f, 2.1f));
 
-            var ai = ship.AddComponent<ToyTankAI>();
+            ConfigureWarshipAi(ship.AddComponent<ToyTankAI>(), m, player, turret, barrel, muzzle, destroyer, GetMaterialColor(grey), patrolCenter, patrolExtents);
+        }
+
+        private static void ConfigureWarshipAi(ToyTankAI ai, Materials m, AircraftController player, Transform turret, Transform barrel, Transform muzzle,
+            bool destroyer, Color debris, Vector3 patrolCenter, Vector2 patrolExtents)
+        {
             SerializedObject so = ConfigureGunUnit(ai, m, player, turret, barrel, muzzle, destroyer ? 160f : 100f, destroyer ? 400 : 250,
-                GetMaterialColor(grey), 12, destroyer ? 0.7f : 0.5f, 80f, 90f, 2.5f, 2.5f);
+                debris, 12, destroyer ? 0.7f : 0.5f, 80f, 90f, 2.5f, 2.5f);
             SetFloat(so, "_moveSpeed", destroyer ? 2.2f : 3f);
             SetFloat(so, "_hullTurnRate", 35f);
             SetVector3(so, "_patrolCenter", patrolCenter);
@@ -4700,6 +4731,8 @@ namespace AirfixDogfighter.EditorTools
         /// <summary>Çift namlulu uçaksavar kulesi (sabit ToyTankAI): gökyüzüne dik açıyla seri izli mermi atar.</summary>
         private static void CreateAaTurret(Materials m, Transform parent, string name, Vector3 position, float yaw, AircraftController player)
         {
+            if (GroundModelUnits.TryInstantiate(GroundModelKind.AaTurret, parent, name, position, yaw, player) != null) return;   // 3D model (Airfix/4)
+
             GameObject aa = CreateUnitRoot(parent, name, position, yaw, AaScale, new Vector3(0f, 1.6f, 0f), new Vector3(3.4f, 3.2f, 3.4f));
             Transform t = aa.transform;
             Material dark = Mat("Villa_Dark", new Color(0.12f, 0.12f, 0.12f), 0.3f);

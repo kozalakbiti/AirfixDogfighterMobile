@@ -45,6 +45,8 @@ namespace AirfixDogfighter.Combat
         private const float SettleTime = 0.35f;
         private const float MaxFlightTime = 6f;
         private const float FallLimit = 200f;          // dünyadan düşerse fırladığı yere geri konur
+        private const float ModelLength = 1.1f;        // 3D model (bidon, tamir çantası) en uzun kenarı = _size × bu
+        private const float MinColliderDepth = 0.9f;
 
         [SerializeField] private AirfixPickupKind _kind = AirfixPickupKind.Repair;
         [Tooltip("Boşsa sahnedeki AircraftController bulunur.")]
@@ -86,7 +88,9 @@ namespace AirfixDogfighter.Combat
         private BoxCollider _collider;
         private MaterialPropertyBlock _block;
         private Vector3 _launchPoint;
+        private Vector3 _colliderSize;
         private Color _color;
+        private Color _pulseColor;
         private bool _flying;
         private bool _initialized;
         private float _flightTime;
@@ -193,7 +197,7 @@ namespace AirfixDogfighter.Combat
 
             float glow = _emissionIntensity * (0.75f + 0.35f * Mathf.Sin(_phase * 4f));
             _coreRenderer.GetPropertyBlock(_block);
-            _block.SetColor(EmissionColorId, _color * glow);
+            _block.SetColor(EmissionColorId, _pulseColor * glow);
             _coreRenderer.SetPropertyBlock(_block);
 
             if (_player == null || _player.IsDestroyed) return;
@@ -282,7 +286,7 @@ namespace AirfixDogfighter.Combat
         {
             float s = _size;
             _collider = gameObject.AddComponent<BoxCollider>();
-            _collider.size = new Vector3(s, s * 0.7f, s * 0.8f);
+            _collider.size = _colliderSize.sqrMagnitude > 0f ? _colliderSize : new Vector3(s, s * 0.7f, s * 0.8f);
             _collider.sharedMaterial = BouncyMaterial(_bounciness);
 
             _rb = gameObject.AddComponent<Rigidbody>();
@@ -300,7 +304,26 @@ namespace AirfixDogfighter.Combat
 
         private void BuildVisual()
         {
+            _visual = new GameObject("Visual").transform;
+            _visual.SetParent(_transform, false);
+            _visual.gameObject.layer = IgnoreRaycastLayer;
+            _pulseColor = _color;
+
+            // Blender modeli (Tamir: kızıl haçlı tamir çantası, Yakıt: kırmızı askeri bidon); yoksa / diğer türlerde Airfix kutusu
+            RewardModelLibrary library = RewardModelLibrary.Load();
+            if (library != null && library.TryGet(_kind, out RewardModelLibrary.Entry entry))
+            {
+                Transform model = RewardModelLibrary.Spawn(entry, _visual, _size * ModelLength, IgnoreRaycastLayer, out Vector3 size);
+                _coreRenderer = model.GetComponent<Renderer>();
+                // Görsel Y ekseninde döner, gövde dönmez: yatay kesit kare alınır (dönen model duvara/zemine gömülmesin)
+                float horizontal = Mathf.Max(MinColliderDepth, Mathf.Max(size.x, size.z));
+                _colliderSize = new Vector3(horizontal, size.y, horizontal);
+                _pulseColor = new Color(1f, 0.85f, 0.6f) * 0.18f;   // modelin kendi renkleri üstünde hafif sıcak parıltı
+                return;
+            }
+
             Shader lit = Shader.Find("Universal Render Pipeline/Lit");
+            if (lit == null) lit = Shader.Find("Universal Render Pipeline/Simple Lit");
             Mesh cube = Resources.GetBuiltinResource<Mesh>("Cube.fbx");
 
             var boxMaterial = new Material(lit) { name = "Pickup_Box" };
@@ -315,10 +338,6 @@ namespace AirfixDogfighter.Combat
             coreMaterial.globalIlluminationFlags = MaterialGlobalIlluminationFlags.None;
             coreMaterial.SetColor(BaseColorId, _color);
             coreMaterial.SetColor(EmissionColorId, _color * _emissionIntensity);
-
-            _visual = new GameObject("Visual").transform;
-            _visual.SetParent(_transform, false);
-            _visual.gameObject.layer = IgnoreRaycastLayer;
 
             float s = _size;
             CreatePart("Box", cube, boxMaterial, Vector3.zero, new Vector3(s, s * 0.7f, s * 0.8f));

@@ -72,3 +72,13 @@ crashlytics-build.properties
 .vscode/
 .DS_Store
 Thumbs.db
+
+# Blender gecici / yedek dosyalari
+*.blend[0-9]*
+*.blend@
+*.blend~
+
+# Yerel arac ciktilari (MCP ekran goruntuleri, gecici klasor, makineye ozel MCP ayari)
+/[Cc]aptures/
+/.utmp/
+/.mcp.json

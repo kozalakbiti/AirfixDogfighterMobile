@@ -79,7 +79,9 @@ namespace AirfixDogfighter.UI
         {
             if (m.renderQueue >= (int)UnityEngine.Rendering.RenderQueue.Transparent) return false;
             string n = m.name.ToLowerInvariant();
-            return !(n.Contains("glass") || n.Contains("window") || n.Contains("rubber") || n.Contains("tire") || n.Contains("tyre"));
+            // Nişan / işaretler (rondel, yıldız, haç) desenle boyanmaz: ulusal renkleri korunur
+            return !(n.Contains("glass") || n.Contains("window") || n.Contains("rubber") || n.Contains("tire") || n.Contains("tyre") ||
+                     n.Contains("insignia"));
         }
 
         private void ApplyTint(Color body)

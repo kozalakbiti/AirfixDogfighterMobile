@@ -1,0 +1,52 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: d9fdb3ff26d190648a0f16ded80a98f6, type: 3}
+  m_Name: AirfixRewardModels
+  m_EditorClassIdentifier: Assembly-CSharp::AirfixDogfighter.Combat.RewardModelLibrary
+  _star:
+    Mesh: {fileID: -5443300859516939395, guid: ad5ab1d0ba7ece44697cc11bd78c8cfc, type: 3}
+    Materials:
+    - {fileID: 2100000, guid: 4d30d2b4de99c744f99e1a65f630704f, type: 2}
+    - {fileID: 2100000, guid: ea0868f6b5ffedc478a248be4bbdc090, type: 2}
+    Rotation: {x: -0.7071068, y: 0, z: -0, w: 0.7071067}
+    Center: {x: 0, y: 0, z: 0.23395419}
+    Size: {x: 4.6601768, y: 4.432091, z: 1.0000005}
+  _axisCross:
+    Mesh: {fileID: 8588399114750490480, guid: ae6b31b1f7a499649b0138490bdbf1a8, type: 3}
+    Materials:
+    - {fileID: 2100000, guid: 4d30d2b4de99c744f99e1a65f630704f, type: 2}
+    - {fileID: 2100000, guid: 27f6ba4f48c3e1c43929504c1380714f, type: 2}
+    - {fileID: 2100000, guid: ea0868f6b5ffedc478a248be4bbdc090, type: 2}
+    - {fileID: 2100000, guid: 32e6bcb69a5c673418f5a17701bfd06a, type: 2}
+    Rotation: {x: -0.7071068, y: 0, z: -0, w: 0.7071067}
+    Center: {x: 0, y: 0, z: 0}
+    Size: {x: 4.3, y: 4.2999997, z: 0.6600005}
+  _fuel:
+    Mesh: {fileID: -5986375346499462955, guid: 54986fa5172f7464282c48e0587ec476, type: 3}
+    Materials:
+    - {fileID: 2100000, guid: 678b81dfa7bfecc45a892cedbfc64ad1, type: 2}
+    - {fileID: 2100000, guid: eb9b27c2c7c98374dad5f9c0d2f78d43, type: 2}
+    - {fileID: 2100000, guid: 4bddb9dc85b7a5d44a7ac1a171e9f10d, type: 2}
+    Rotation: {x: -0.7071068, y: 0, z: -0, w: 0.7071067}
+    Center: {x: -0.014999956, y: 0, z: 0.22999996}
+    Size: {x: 1.8299999, y: 2.86, z: 0.9400003}
+  _repair:
+    Mesh: {fileID: 5838336585402832792, guid: 7780bf179fa568c41a8dc64e08f09e00, type: 3}
+    Materials:
+    - {fileID: 2100000, guid: 0940b301c104be5439df9317b6d48575, type: 2}
+    - {fileID: 2100000, guid: eb9b27c2c7c98374dad5f9c0d2f78d43, type: 2}
+    - {fileID: 2100000, guid: 7b28fbf110fbd204caedc345c194e16f, type: 2}
+    - {fileID: 2100000, guid: 27f6ba4f48c3e1c43929504c1380714f, type: 2}
+    - {fileID: 2100000, guid: 4bddb9dc85b7a5d44a7ac1a171e9f10d, type: 2}
+    Rotation: {x: -0.7071068, y: 0, z: -0, w: 0.7071067}
+    Center: {x: -0.00000023841858, y: -0.017500013, z: 0.24499997}
+    Size: {x: 2.5800006, y: 2.2699997, z: 1.1850002}

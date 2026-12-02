@@ -150,6 +150,19 @@ namespace AirfixDogfighter.EditorTools
                 Propellers = new[] { "Propeller" }, Guns = GunLayout.Wings, GunSpan = 0.36f },
             new ImportedSpec { Name = "P-38 Lightning", Path = "Assets/RetroStyleGames/WW2Assets/Airplanes/P38_Lightning/Prefabs/P_RSG_Plane_P38_Lightning_Skin01.prefab",
                 Search = "P_RSG_Plane_P38_Lightning t:Prefab", Propellers = new[] { "propeller_l", "propeller_r" }, Guns = GunLayout.Nose, GunSpan = 0.04f },
+            // Blender maketleri (Assets/_Game/Models): gövde "Body", iniş takımı "LandingGear", ayrı dönen "Propeller"
+            new ImportedSpec { Name = "P-51 Mustang", Path = "Assets/_Game/Models/Plane_Mustang.fbx", Search = "Plane_Mustang t:Model",
+                Propellers = new[] { "Propeller" }, Guns = GunLayout.Wings, GunSpan = 0.42f },
+            new ImportedSpec { Name = "F4U Corsair", Path = "Assets/_Game/Models/Plane_Corsair.fbx", Search = "Plane_Corsair t:Model",
+                Propellers = new[] { "Propeller" }, Guns = GunLayout.Wings, GunSpan = 0.55f },
+            new ImportedSpec { Name = "Ju-87 Stuka", Path = "Assets/_Game/Models/Plane_Stuka.fbx", Search = "Plane_Stuka t:Model",
+                Propellers = new[] { "Propeller" }, Guns = GunLayout.Wings, GunSpan = 0.4f },
+        };
+
+        /// <summary>Blender maket uçaklarının FBX yolları (düşman filosu çeşitliliği için de kullanılır).</summary>
+        public static readonly string[] BlenderPlanePaths =
+        {
+            "Assets/_Game/Models/Plane_Mustang.fbx", "Assets/_Game/Models/Plane_Corsair.fbx", "Assets/_Game/Models/Plane_Stuka.fbx"
         };
 
         private static readonly string[] WheelWords = { "tire", "tyre", "wheel", "gear" };

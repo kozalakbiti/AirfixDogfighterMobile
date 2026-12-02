@@ -1018,9 +1018,9 @@ namespace AirfixDogfighter.AI
         private static int _shownScore = -1;
         private static int _shownKills = -1;
 
-        private const float ArrowSize = 46f;
-        private const float ArrowMargin = 60f;
-        private static readonly Color ArrowColor = new Color(1f, 0.2f, 0.15f, 0.9f);
+        private const float ArrowSize = 28f;
+        private const float ArrowMargin = 40f;
+        private static readonly Color ArrowColor = new Color(1f, 0.3f, 0.24f, 0.55f);
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ResetStatics()
@@ -1153,34 +1153,62 @@ namespace AirfixDogfighter.AI
             return rect;
         }
 
-        /// <summary>Yukarı bakan dolu üçgen (yalnızca kurulumda bir kez üretilir).</summary>
+        /// <summary>
+        /// Yukarı bakan zarif "dart" ok ucu (tabanı içe çentikli, 4×4 süper örneklemeli keskin kenar) + çok hafif yumuşak hale;
+        /// ortası kenarlarından biraz saydam (ince, hafif görünüm). Yalnızca kurulumda bir kez üretilir.
+        /// </summary>
         private static Sprite CreateArrowSprite()
         {
-            const int size = 64;
-            var texture = new Texture2D(size, size, TextureFormat.RGBA32, false)
+            const int size = 96;
+            var texture = new Texture2D(size, size, TextureFormat.RGBA32, true)
             {
                 name = "EnemyArrow",
                 wrapMode = TextureWrapMode.Clamp,
-                filterMode = FilterMode.Bilinear
+                filterMode = FilterMode.Trilinear
             };
 
+            // Normalize koordinatlar (-1…1): uç (0, 0.86), kanat uçları (±0.62, -0.62), çentik (0, -0.2)
+            var tip = new Vector2(0f, 0.86f);
+            var left = new Vector2(-0.62f, -0.62f);
+            var right = new Vector2(0.62f, -0.62f);
+            var notch = new Vector2(0f, -0.2f);
             var pixels = new Color32[size * size];
             for (int y = 0; y < size; y++)
             {
-                float t = (float)y / (size - 1);               // 0 = taban, 1 = uç
-                float halfWidth = (1f - t) * size * 0.45f;
                 for (int x = 0; x < size; x++)
                 {
-                    float dx = Mathf.Abs(x + 0.5f - size * 0.5f);
-                    float alpha = Mathf.Clamp01(halfWidth - dx + 0.5f);
-                    if (y < 2) alpha = 0f;
-                    pixels[y * size + x] = new Color32(255, 255, 255, (byte)(alpha * 255f));
+                    float cover = 0f, edge = 0f;
+                    for (int sy = 0; sy < 4; sy++)
+                    {
+                        for (int sx = 0; sx < 4; sx++)
+                        {
+                            var p = new Vector2((x + (sx + 0.5f) / 4f) / size * 2f - 1f, (y + (sy + 0.5f) / 4f) / size * 2f - 1f);
+                            if (InTriangle(p, tip, left, notch) || InTriangle(p, tip, notch, right)) cover += 1f / 16f;
+                        }
+                    }
+                    var c = new Vector2((x + 0.5f) / size * 2f - 1f, (y + 0.5f) / size * 2f - 1f);
+                    // Kenar şeridi: şekil ≈ %22 küçültülünce dışında kalan pikseller (tam opak); iç kısım daha saydam
+                    Vector2 shrunk = (c - new Vector2(0f, 0.12f)) * 1.28f + new Vector2(0f, 0.12f);
+                    if (!(InTriangle(shrunk, tip, left, notch) || InTriangle(shrunk, tip, notch, right))) edge = 1f;
+                    float halo = Mathf.Exp(-((c.x * c.x) + (c.y - 0.05f) * (c.y - 0.05f)) / 0.28f) * 0.22f;
+                    float alpha = Mathf.Max(cover * (edge > 0f ? 1f : 0.62f), halo);
+                    pixels[y * size + x] = new Color32(255, 255, 255, (byte)(Mathf.Clamp01(alpha) * 255f));
                 }
             }
 
             texture.SetPixels32(pixels);
-            texture.Apply(false, true);
+            texture.Apply(true, true);
             return Sprite.Create(texture, new Rect(0f, 0f, size, size), new Vector2(0.5f, 0.5f), 100f);
+        }
+
+        private static bool InTriangle(Vector2 p, Vector2 a, Vector2 b, Vector2 c)
+        {
+            float d1 = (p.x - b.x) * (a.y - b.y) - (a.x - b.x) * (p.y - b.y);
+            float d2 = (p.x - c.x) * (b.y - c.y) - (b.x - c.x) * (p.y - c.y);
+            float d3 = (p.x - a.x) * (c.y - a.y) - (c.x - a.x) * (p.y - a.y);
+            bool neg = d1 < 0f || d2 < 0f || d3 < 0f;
+            bool pos = d1 > 0f || d2 > 0f || d3 > 0f;
+            return !(neg && pos);
         }
     }
 }

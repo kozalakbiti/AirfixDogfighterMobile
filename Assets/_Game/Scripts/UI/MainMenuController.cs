@@ -41,7 +41,7 @@ namespace AirfixDogfighter.UI
 
         private GameObject _hint, _modePanel, _paintPanel, _settingsPanel, _loading;
         private readonly Image[] _schemeFrames = new Image[3];
-        private readonly Image[] _modelFrames = new Image[3];
+        private readonly Image[] _modelFrames = new Image[6];
         private TMP_Text _schemeLabel, _volumeValue, _sensitivityValue;
         private Toggle _invertToggle, _gyroToggle;
         private Image[] _qualityButtons;
@@ -277,30 +277,31 @@ namespace AirfixDogfighter.UI
             var top = new Vector2(0.5f, 1f);
             float inner = panelWidth - pad * 2f;   // 540
 
-            // --- Uçak modeli (Spitfire / Zero / P-38)
+            // --- Uçak modeli: 3 sütun × 2 satır (Spitfire / Zero / P-38 | Mustang / Corsair / Stuka)
             UiFactory.MakeText(p, "ModelTitle", "UÇAK SEÇ", 40, UiFactory.Gold, TextAnchor.MiddleCenter, top, new Vector2(0f, -(pad + 32f)), new Vector2(inner, 60f));
-            string[] modelLabels = { "Spitfire", "Zero", "P-38\nLightning" };
-            const float modelW = 170f, modelGap = 15f;
-            for (int i = 0; i < GameSettings.PlaneModelNames.Length && i < _modelFrames.Length; i++)
+            string[] modelLabels = { "Spitfire", "Zero", "P-38\nLightning", "P-51\nMustang", "F4U\nCorsair", "Ju-87\nStuka" };
+            const float modelW = 170f, modelH = 80f, modelGap = 15f, modelRowGap = 10f;
+            for (int i = 0; i < GameSettings.PlaneModelNames.Length && i < _modelFrames.Length && i < modelLabels.Length; i++)
             {
                 int index = i;
-                Vector2 pos = new Vector2((i - 1) * (modelW + modelGap), -152f);
-                _modelFrames[i] = SelectionFrame(p, "ModelFrame_" + i, top, pos, new Vector2(modelW + 8f, 100f));
-                UiFactory.MakeButton(p, "Model_" + i, modelLabels[i], top, pos, new Vector2(modelW, 92f), UiFactory.ButtonDark, UiFactory.Cream, 26, () => SelectModel(index));
+                int column = i % 3, row = i / 3;
+                Vector2 pos = new Vector2((column - 1) * (modelW + modelGap), -140f - row * (modelH + modelRowGap));
+                _modelFrames[i] = SelectionFrame(p, "ModelFrame_" + i, top, pos, new Vector2(modelW + 8f, modelH + 8f));
+                UiFactory.MakeButton(p, "Model_" + i, modelLabels[i], top, pos, new Vector2(modelW, modelH), UiFactory.ButtonDark, UiFactory.Cream, 24, () => SelectModel(index));
             }
 
-            // --- Boya / kaplama
-            UiFactory.MakeText(p, "Title", "BOYA DESENİ SEÇ", 40, UiFactory.Gold, TextAnchor.MiddleCenter, top, new Vector2(0f, -250f), new Vector2(inner, 60f));
+            // --- Boya / kaplama (aynı 3 desen tüm uçaklarda çalışır)
+            UiFactory.MakeText(p, "Title", "BOYA DESENİ SEÇ", 40, UiFactory.Gold, TextAnchor.MiddleCenter, top, new Vector2(0f, -318f), new Vector2(inner, 60f));
             const float swatchArea = 150f, textPad = 16f;
             for (int i = 0; i < GameSettings.PaintSchemes.Length && i < _schemeFrames.Length; i++)
             {
                 int index = i;
                 PlanePaintScheme s = GameSettings.PaintSchemes[i];
-                Vector2 pos = new Vector2(0f, -340f - i * 115f);
+                Vector2 pos = new Vector2(0f, -402f - i * 105f);
 
                 // Seçim çerçevesi (seçili olan sarı yanar) + buton
-                _schemeFrames[i] = SelectionFrame(p, "Frame_" + i, top, pos, new Vector2(inner + 8f, 102f));
-                Button b = UiFactory.MakeButton(p, "Scheme_" + i, null, top, pos, new Vector2(inner, 94f), UiFactory.ButtonDark, UiFactory.Cream, 30, () => SelectScheme(index));
+                _schemeFrames[i] = SelectionFrame(p, "Frame_" + i, top, pos, new Vector2(inner + 8f, 96f));
+                Button b = UiFactory.MakeButton(p, "Scheme_" + i, null, top, pos, new Vector2(inner, 88f), UiFactory.ButtonDark, UiFactory.Cream, 30, () => SelectScheme(index));
                 Transform bt = b.transform;
                 // Önce renk kutucukları (sol 150 px), sonra metin: metin kutucukların sağından 16 px boşlukla başlar, üst üste binmez
                 UiFactory.MakeImage(bt, "Swatch_Body", new Vector2(0f, 0.5f), new Vector2(40f, 0f), new Vector2(44f, 70f), s.Body);
@@ -314,7 +315,7 @@ namespace AirfixDogfighter.UI
                 name.fontSizeMax = 30f;
             }
 
-            _schemeLabel = UiFactory.MakeText(p, "Selected", "", 28, UiFactory.Muted, TextAnchor.MiddleCenter, top, new Vector2(0f, -690f), new Vector2(inner, 50f), false);
+            _schemeLabel = UiFactory.MakeText(p, "Selected", "", 28, UiFactory.Muted, TextAnchor.MiddleCenter, top, new Vector2(0f, -706f), new Vector2(inner, 50f), false);
             // Standart ASCII ok: özel ◀/◄ sembolü fontta yoktu (□ çıkıyordu)
             // Zemin neredeyse opak: yarı saydam buton arkadaki 3D masadaki yuvarlak objeyi (boya paleti vb.) butonun ortasında gösteriyordu.
             // "<" bir TMP zengin metin etiketi başlangıcı sayılmasın diye etikette rich text kapalı.

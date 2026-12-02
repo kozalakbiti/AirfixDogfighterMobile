@@ -30,6 +30,19 @@ namespace AirfixDogfighter.UI
         private Image _progressFill;
         private CanvasGroup _toastGroup;
         private Text _toastText;
+        private RectTransform _rootRect;
+        private RectTransform _toastRect;
+        private float _toastLayoutWidth = -1f;
+
+        // Bildirim şeridi yerleşimi (1920×1080 referans): soldaki görev/teknoloji panelleri x = 30…670, sağ üstte Duraklat +
+        // radar sütunu sağ kenardan 550 px; üstte ortada SKOR satırı (≈ -24…-70). Şerit ikisinin arasında, skorun altında.
+        private const float LeftPanelsRight = 670f;
+        private const float RightColumnWidth = 550f;
+        private const float ToastGap = 22f;
+        private const float ToastMinWidth = 420f;
+        private const float ToastMaxWidth = 900f;
+        private const float ToastHeight = 60f;
+        private const float ToastY = -112f;
         private GameObject _victoryPanel;
         private Text _victoryScoreText;
         private Text _victoryKillsText;
@@ -107,6 +120,7 @@ namespace AirfixDogfighter.UI
 
             if (_toastTimer <= 0f) return;
 
+            LayoutToast();
             _toastTimer -= Time.unscaledDeltaTime;
             float tt = _toastTimer / _notificationDuration;
             _toastGroup.alpha = Mathf.Clamp01(Mathf.Min(tt * 4f, (1f - tt) * 8f));   // hızlı giriş, yumuşak çıkış
@@ -167,6 +181,31 @@ namespace AirfixDogfighter.UI
         {
             _toastText.text = message;
             _toastTimer = _notificationDuration;
+            LayoutToast();
+        }
+
+        /// <summary>
+        /// Şeridi ekran ortasına hizalı, sol paneller ve sağ radar sütunuyla simetrik boşluk bırakacak genişlikte yerleştirir
+        /// (skor satırının altında). Dar ekranda (4:3) boşluk yetmezse panellerin altına, ortaya iner. Yalnızca kanvas genişliği
+        /// değişince hesaplanır; metin bestFit ile sığar.
+        /// </summary>
+        private void LayoutToast()
+        {
+            float w = _rootRect.rect.width;
+            if (w <= 0f || Mathf.Approximately(w, _toastLayoutWidth)) return;
+            _toastLayoutWidth = w;
+
+            float halfFree = Mathf.Min(w * 0.5f - LeftPanelsRight, w * 0.5f - RightColumnWidth) - ToastGap;
+            if (halfFree * 2f >= ToastMinWidth)
+            {
+                _toastRect.anchoredPosition = new Vector2(0f, ToastY);
+                _toastRect.sizeDelta = new Vector2(Mathf.Min(halfFree * 2f, ToastMaxWidth), ToastHeight);
+            }
+            else
+            {
+                _toastRect.anchoredPosition = new Vector2(0f, -300f);
+                _toastRect.sizeDelta = new Vector2(Mathf.Min(w - 60f, ToastMaxWidth), ToastHeight);
+            }
         }
 
         // ---------------------------------------------------------------- Kurulum (Awake'te bir kez)
@@ -211,13 +250,32 @@ namespace AirfixDogfighter.UI
 
             BuildTechPanel(root, topLeft);
 
-            // Üst orta: bildirim
+            // Üst orta: bildirim şeridi (koyu cam + ince altın kenar çizgileri; konum/genişlik LayoutToast'ta)
+            _rootRect = root;
             Vector2 topCenter = new Vector2(0.5f, 1f);
-            Image toastBg = CreateImage("Toast", root, topCenter, new Vector2(0f, -190f), new Vector2(980f, 76f), new Color(0.05f, 0.03f, 0.02f, 0.7f));
+            Image toastBg = CreateImage("Toast", root, topCenter, new Vector2(0f, ToastY), new Vector2(ToastMinWidth, ToastHeight), new Color(0.05f, 0.03f, 0.02f, 0.72f));
+            _toastRect = toastBg.rectTransform;
             _toastGroup = toastBg.gameObject.AddComponent<CanvasGroup>();
             _toastGroup.alpha = 0f;
             _toastGroup.blocksRaycasts = false;
-            _toastText = CreateText("ToastText", toastBg.rectTransform, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(960f, 70f), 34, TextAnchor.MiddleCenter, _accentColor);
+            _toastGroup.interactable = false;
+            Color line = _accentColor;
+            line.a = 0.85f;
+            StretchX(CreateImage("LineTop", _toastRect, topCenter, Vector2.zero, new Vector2(0f, 2f), line).rectTransform, 1f);
+            StretchX(CreateImage("LineBottom", _toastRect, new Vector2(0.5f, 0f), Vector2.zero, new Vector2(0f, 2f), line).rectTransform, 0f);
+            _toastText = CreateText("ToastText", _toastRect, new Vector2(0.5f, 0.5f), Vector2.zero, Vector2.zero, 30, TextAnchor.MiddleCenter, _accentColor);
+            RectTransform toastTextRect = _toastText.rectTransform;
+            toastTextRect.anchorMin = Vector2.zero;
+            toastTextRect.anchorMax = Vector2.one;
+            toastTextRect.sizeDelta = new Vector2(-28f, -8f);
+            _toastText.horizontalOverflow = HorizontalWrapMode.Wrap;
+            _toastText.verticalOverflow = VerticalWrapMode.Truncate;
+            _toastText.resizeTextForBestFit = true;
+            _toastText.resizeTextMinSize = 18;
+            _toastText.resizeTextMaxSize = 30;
+            var toastShadow = _toastText.gameObject.AddComponent<Shadow>();
+            toastShadow.effectColor = new Color(0f, 0f, 0f, 0.8f);
+            toastShadow.effectDistance = new Vector2(1.5f, -1.5f);
 
             // Zafer ekranı
             Image overlay = CreateImage("VictoryPanel", root, new Vector2(0.5f, 0.5f), Vector2.zero, Vector2.zero, new Color(0.03f, 0.02f, 0.01f, 0.78f));
@@ -350,6 +408,16 @@ namespace AirfixDogfighter.UI
             rect.anchoredPosition = position;
             rect.sizeDelta = size;
             return rect;
+        }
+
+        /// <summary>Yatayda ebeveyne yayılan ince çizgi; y = 1 üst kenar, 0 alt kenar.</summary>
+        private static void StretchX(RectTransform rect, float y)
+        {
+            rect.anchorMin = new Vector2(0f, y);
+            rect.anchorMax = new Vector2(1f, y);
+            rect.pivot = new Vector2(0.5f, y);
+            rect.anchoredPosition = Vector2.zero;
+            rect.sizeDelta = new Vector2(0f, rect.sizeDelta.y);
         }
     }
 }

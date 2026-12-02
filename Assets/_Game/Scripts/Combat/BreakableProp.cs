@@ -239,6 +239,8 @@ namespace AirfixDogfighter.Combat
         private const float StarRadius = 7f;
         private const float StarPickupHeight = 16f;  // yerdeki yıldız: üstünden bu yükseklikte geçen uçak da toplar
         private const float StarColliderRadius = 2f;
+        private const float StarModelSize = 4.6f;    // 3D yıldızın en uzun kenarı (eski kutu yıldız ≈ 4.4–5)
+        private const float EmblemModelSize = 4.4f;
         private const float StarSpin = 70f;
         private const float StarAirSpin = 480f;
         private const float RewardBounciness = 0.65f;
@@ -362,8 +364,12 @@ namespace AirfixDogfighter.Combat
             var system = go.AddComponent<BreakableRewardSystem>();
             system._player = player;
             system._playerTransform = player != null ? player.transform : null;
+            system.EnsurePools();   // Awake yarıda kaldıysa / çalışmadıysa havuzlar burada kurulur (null _carriers → NRE olmaz)
             // Yıldızlar uçak gövdesine çarpmasın (uçağı sektirmesin); kurulumda bir kez
-            for (int i = 0; i < system._carriers.Length; i++) AirfixPickup.IgnorePlayer(system._carriers[i].Collider, player);
+            if (system._carriers != null)
+            {
+                for (int i = 0; i < system._carriers.Length; i++) AirfixPickup.IgnorePlayer(system._carriers[i].Collider, player);
+            }
             return system;
         }
 
@@ -455,9 +461,22 @@ namespace AirfixDogfighter.Combat
         private void Awake()
         {
             Instance = this;
-            _block = new MaterialPropertyBlock();
+            EnsurePools();
+        }
+
+        /// <summary>
+        /// Havuzları bir kez kurar (idempotent). Eskiden Awake'teki kurulum bir istisnayla yarıda kalırsa (ör. derlemede
+        /// Shader.Find null → new Material(null)) _carriers null kalıyor ve FixedUpdate her karede NullReferenceException
+        /// atıyordu. Artık shader için yedek var, diziler en sonda atanır ve kırılma / simülasyon girişleri bunu çağırır.
+        /// </summary>
+        private void EnsurePools()
+        {
+            if (_carriers != null && _shards != null) return;
+            if (_block == null) _block = new MaterialPropertyBlock();
 
             Shader lit = Shader.Find("Universal Render Pipeline/Lit");
+            if (lit == null) lit = Shader.Find("Universal Render Pipeline/Simple Lit");
+            if (lit == null) lit = Shader.Find("Universal Render Pipeline/Unlit");
             Mesh cube = Resources.GetBuiltinResource<Mesh>("Cube.fbx");
             var shardMaterial = new Material(lit) { name = "Breakable_Shard" };
             shardMaterial.SetFloat("_Smoothness", 0.75f);
@@ -485,18 +504,23 @@ namespace AirfixDogfighter.Combat
                 emblemRed.SetColor(EmissionColorId, new Color(1f, 0.08f, 0.04f) * 1.8f);
             }
 
+            // Blender modelleri: altın havacılık yıldızı / kırmızı-altın çerçeveli Mihver haçı (yoksa eski kutu-yıldız)
+            RewardModelLibrary library = RewardModelLibrary.Load();
+            RewardModelLibrary.Entry model = default;
+            bool useModel = library != null && (model = _axisEmblem ? library.AxisCross : library.Star).IsValid;
+
             var shardRoot = new GameObject("Shards").transform;
             shardRoot.SetParent(transform, false);
-            _shards = new Shard[ShardCount];
+            var shards = new Shard[ShardCount];
             for (int i = 0; i < ShardCount; i++)
             {
                 Transform t = CreatePart("Shard", cube, shardMaterial, shardRoot, Vector3.zero, Vector3.one * 0.5f);
                 t.gameObject.SetActive(false);
-                _shards[i].Transform = t;
-                _shards[i].Renderer = t.GetComponent<Renderer>();
+                shards[i].Transform = t;
+                shards[i].Renderer = t.GetComponent<Renderer>();
             }
 
-            _carriers = new Carrier[CarrierCount];
+            var carriers = new Carrier[CarrierCount];
             for (int i = 0; i < CarrierCount; i++)
             {
                 var carrier = new GameObject("RewardCarrier").transform;
@@ -504,7 +528,11 @@ namespace AirfixDogfighter.Combat
 
                 var star = new GameObject(_axisEmblem ? "Emblem" : "Star").transform;
                 star.SetParent(carrier, false);
-                if (_axisEmblem)
+                if (useModel)
+                {
+                    RewardModelLibrary.Spawn(model, star, _axisEmblem ? EmblemModelSize : StarModelSize, AirfixPickup.IgnoreRaycastLayer, out _);
+                }
+                else if (_axisEmblem)
                 {
                     // Amblem: altın çerçeve diski + önünde/arkasında taşan kırmızı disk + 4 altın kısa kol (XY düzleminde)
                     Quaternion face = Quaternion.Euler(90f, 0f, 0f);
@@ -544,11 +572,14 @@ namespace AirfixDogfighter.Combat
                 body.isKinematic = true;
                 carrier.gameObject.SetActive(false);
 
-                _carriers[i].Transform = carrier;
-                _carriers[i].Visual = star;
-                _carriers[i].Body = body;
-                _carriers[i].Collider = sphere;
+                carriers[i].Transform = carrier;
+                carriers[i].Visual = star;
+                carriers[i].Body = body;
+                carriers[i].Collider = sphere;
             }
+
+            _shards = shards;
+            _carriers = carriers;
         }
 
         private static void SetLayerRecursive(Transform t, int layer)
@@ -566,6 +597,8 @@ namespace AirfixDogfighter.Combat
 
         internal void SpawnShards(Bounds bounds, Color color)
         {
+            EnsurePools();
+            if (_shards == null) return;
             float size = Mathf.Clamp(Mathf.Max(bounds.size.x, bounds.size.z) * 0.22f, 0.25f, 1.4f);
             for (int n = 0; n < ShardsPerBreak; n++)
             {
@@ -595,6 +628,8 @@ namespace AirfixDogfighter.Combat
         /// </summary>
         internal void SpawnReward(Vector3 origin)
         {
+            EnsurePools();
+            if (_carriers == null || _rng == null) return;
             double roll = _rng.NextDouble();
             RewardKind kind = roll < StarWeight ? RewardKind.Star
                 : roll < StarWeight + RepairWeight ? RewardKind.Repair
@@ -662,19 +697,22 @@ namespace AirfixDogfighter.Combat
         private void FixedUpdate()
         {
             // useGravity'ye ek: 10× ölçekli dünyada düşüş temposu (kırık parçalarla aynı)
+            if (_carriers == null) return;
             float extra = AirfixPickup.TargetGravity + Physics.gravity.y;
             if (extra <= 0f) return;
             Vector3 force = Vector3.down * extra;
             for (int i = 0; i < _carriers.Length; i++)
             {
-                if (_carriers[i].State == CarrierState.Flying) _carriers[i].Body.AddForce(force, ForceMode.Acceleration);
+                if (_carriers[i].State != CarrierState.Flying) continue;
+                Rigidbody body = _carriers[i].Body;
+                if (body != null) body.AddForce(force, ForceMode.Acceleration);
             }
         }
 
         private void Update()
         {
             float dt = Time.deltaTime;
-            if (dt <= 0f) return;
+            if (dt <= 0f || _shards == null || _carriers == null) return;
 
             for (int i = 0; i < _shards.Length; i++)
             {
