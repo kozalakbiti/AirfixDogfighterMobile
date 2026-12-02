@@ -22,8 +22,9 @@ namespace AirfixDogfighter.EditorTools
     {
         private const float SubfloorClearance = 0.03f;   // plaka üstü, zemin yüzeyinin en az 3 cm (oyun ölçeğinde 3 mm) altında
         private const float SubfloorLayerStep = 0.01f;   // üst üste binen plakalar arası kot farkı
-        private const float SunDepthBias = 1f;
-        private const float SunNormalBias = 0.75f;
+        // Airfix/8 (pencereli oda) ile güncellendi: derinlik bias'ı düşük, normal bias yüksek; cascade = 1 ile birlikte kullanılır
+        private const float SunDepthBias = 0.15f;
+        private const float SunNormalBias = 1.2f;
 
         [MenuItem("Airfix/7. Üst Kat Z-Fighting ve Gölge Titremesi Düzeltmesi", false, 7)]
         public static void FixUpperFloorFlicker()

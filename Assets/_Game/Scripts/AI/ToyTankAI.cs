@@ -23,6 +23,8 @@ namespace AirfixDogfighter.AI
         [Tooltip("Devriye alanı yarı boyutları (X, Z).")]
         [SerializeField] private Vector2 _patrolExtents = new Vector2(15f, 15f);
         [SerializeField] private float _waypointReachDistance = 2.5f;
+        [Tooltip("Doluysa rastgele nokta yerine bu sabit rotada (WaypointRoute) ileri-geri devriye gezer.")]
+        [SerializeField] private WaypointRoute _route;
         [SerializeField] private float _obstacleCheckDistance = 4f;
         [SerializeField] private LayerMask _obstacleMask = ~0;
 
@@ -60,6 +62,9 @@ namespace AirfixDogfighter.AI
         [SerializeField] private float _sinkSpeed;
 
         private Vector3 _waypoint;
+        private int _routeIndex;
+        private int _routeDirection = 1;
+        private bool _routeBlocked;
         private float _baseY;
         private float _bobPhase;
         private int _shotsInBurst;
@@ -109,6 +114,7 @@ namespace AirfixDogfighter.AI
 
             if (_patrolCenter == Vector3.zero) _patrolCenter = CachedTransform.position;
             _baseY = CachedTransform.position.y;
+            if (_route != null) _routeIndex = _route.Nearest(CachedTransform.position);
             _bobPhase = Random.value * 6.28f;
 
             // Ölçeklenmiş tankta (ör. 0.5) sonda gövdenin hemen önünden, gövde yüksekliğinin ortasından başlasın.
@@ -161,7 +167,20 @@ namespace AirfixDogfighter.AI
             bool blocked = Physics.Raycast(position + Vector3.up * _probeHeight + forward * _probeForward, forward, out RaycastHit hit,
                 _obstacleCheckDistance, _obstacleMask, QueryTriggerInteraction.Ignore) && !IsPlayer(hit.collider);
 
-            if (blocked) PickWaypoint();
+            if (blocked && _route != null)
+            {
+                // Sabit rotada önü kapalıysa (başka birim / engel) bir kez geri dönüp rotanın öbür ucuna yönel
+                if (!_routeBlocked)
+                {
+                    _routeDirection = -_routeDirection;
+                    PickWaypoint();
+                }
+            }
+            else if (blocked)
+            {
+                PickWaypoint();
+            }
+            _routeBlocked = blocked;
 
             Quaternion targetRotation = Quaternion.LookRotation(toWaypoint.normalized, Vector3.up);
             Quaternion current = Quaternion.Euler(0f, CachedTransform.eulerAngles.y, 0f);   // gemi yalpası yön hesabını bozmasın
@@ -281,6 +300,14 @@ namespace AirfixDogfighter.AI
 
         private void PickWaypoint()
         {
+            if (_route != null && _route.Count > 0)
+            {
+                _routeIndex = _route.Next(_routeIndex, ref _routeDirection);
+                Vector3 point = _route.GetPoint(_routeIndex);
+                _waypoint = new Vector3(point.x, CachedTransform.position.y, point.z);
+                return;
+            }
+
             _waypoint = new Vector3(
                 _patrolCenter.x + Random.Range(-_patrolExtents.x, _patrolExtents.x),
                 CachedTransform.position.y,
@@ -336,6 +363,11 @@ namespace AirfixDogfighter.AI
                 _turret.localRotation = _turretLocalRotation;
             }
             if (_barrel != null) _barrel.localRotation = Quaternion.identity;
+            if (_route != null)
+            {
+                _routeIndex = _route.Nearest(CachedTransform.position);
+                _routeDirection = 1;
+            }
             for (int i = 0; i < _extraCount; i++)
             {
                 _extraYaw[i] = 0f;

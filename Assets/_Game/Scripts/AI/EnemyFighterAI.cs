@@ -61,7 +61,8 @@ namespace AirfixDogfighter.AI
     [DisallowMultipleComponent]
     public sealed class EnemyFighterAI : MonoBehaviour, ITargetable
     {
-        private enum State { Patrol, Attack, Falling, Dead }
+        // Parked … Climbout: yalnızca hava üssüne bağlı uçaklar (_airbase) — park, taksi, kalkış koşusu, yaklaşma/iniş, tırmanış
+        private enum State { Patrol, Attack, Falling, Dead, Parked, Taxi, TakeoffRoll, Approach, Landing, Climbout }
 
         private const int RaycastBufferSize = 8;
 
@@ -99,6 +100,23 @@ namespace AirfixDogfighter.AI
         [SerializeField] private Vector3 _patrolExtents = new Vector3(62f, 22f, 62f);
         [SerializeField] private float _waypointReachDistance = 10f;
         [SerializeField] private float _waypointTimeout = 12f;
+
+        [Header("Hava Üssü (kalkış / iniş)")]
+        [Tooltip("Doluysa uçak havada doğmaz: park yerinden pist başına taksi yapar, sırayla hızlanarak kalkar ve belirli aralıklarla " +
+                 "piste yaklaşıp teker koyup kalkar (touch-and-go). Yeniden doğuş da park yerindedir.")]
+        [SerializeField] private EnemyAirbase _airbase;
+        [Tooltip("Doluysa devriye rastgele noktalar yerine bu rotayı (sırayla) izler.")]
+        [SerializeField] private WaypointRoute _patrolRoute;
+        [Tooltip("Devriyede geçen bu süreden sonra piste yaklaşma / touch-and-go yapar (sn).")]
+        [SerializeField] private float _circuitInterval = 40f;
+        [SerializeField] private float _taxiSpeed = 3f;
+        [Tooltip("Pist uzunluğunun bu oranından sonra (ve hız yeterliyse) burun kalkar.")]
+        [SerializeField, Range(0.2f, 1f)] private float _rotateFraction = 0.55f;
+        [SerializeField] private float _climbOutAngle = 14f;
+        [Tooltip("Kalkıştan sonra pist yüzeyinin bu kadar üstüne çıkınca devriyeye geçer.")]
+        [SerializeField] private float _climbOutHeight = 7f;
+        [Tooltip("Teker koyduktan sonra pistte yuvarlanma süresi (sn), ardından yeniden kalkar.")]
+        [SerializeField] private float _touchRollTime = 1.2f;
 
         [Header("Algılama")]
         [SerializeField] private float _detectRange = 70f;
@@ -197,6 +215,15 @@ namespace AirfixDogfighter.AI
         private float _escapeTimer;
         private Vector3 _escapeDir;
 
+        // Hava üssü
+        private float _groundOffset;     // pivot ile tekerlek arası (park konumundan)
+        private float _circuitTimer;
+        private float _phaseTimer;
+        private bool _touched;
+        private Vector3 _approachStage;
+        private int _routeIndex = -1;
+        private int _routeDirection = 1;
+
         private float _health;
         private float _respawnTimer;
         private float _flashTimer;
@@ -209,7 +236,7 @@ namespace AirfixDogfighter.AI
         private bool _partsVisible = true;
         private float _lastSmokeRate = -1f;
 
-        public bool IsAlive => _state == State.Patrol || _state == State.Attack;
+        public bool IsAlive => _state != State.Falling && _state != State.Dead;
         public bool IsAttacking => _state == State.Attack;
         public float Health => _health;
         public Vector3 AimPoint => _transform.position;
@@ -250,7 +277,15 @@ namespace AirfixDogfighter.AI
             BuildBulletPool();
             _smoke = BuildSmoke();
 
-            PickWaypoint();
+            if (_airbase != null)
+            {
+                _groundOffset = Mathf.Max(0.2f, _spawnPosition.y - _airbase.SurfaceY);
+                EnterParked();
+            }
+            else
+            {
+                PickWaypoint();
+            }
         }
 
         /// <summary>
@@ -275,6 +310,7 @@ namespace AirfixDogfighter.AI
         {
             Enemies.Remove(this);
             Unregister();
+            if (_airbase != null) _airbase.Release(this);
         }
 
         private void OnDestroy()
@@ -291,11 +327,193 @@ namespace AirfixDogfighter.AI
                 case State.Patrol:
                 case State.Attack:
                     UpdateState();
+                    if (_state == State.Patrol) TickCircuitTimer(dt);
                     Fly(dt);
+                    break;
+                case State.Approach:
+                    Fly(dt);
+                    if ((_approachStage - _rb.position).sqrMagnitude < _waypointReachDistance * _waypointReachDistance) BeginFinal();
+                    break;
+                case State.Parked:
+                case State.Taxi:
+                case State.TakeoffRoll:
+                case State.Landing:
+                case State.Climbout:
+                    TickAirfield(dt);
                     break;
                 case State.Falling:
                     Fall(dt);
                     break;
+            }
+        }
+
+        // ---------------------------------------------------------------- Hava üssü: park, taksi, kalkış, yaklaşma, touch-and-go
+
+        private void EnterParked()
+        {
+            _state = State.Parked;
+            _speed = 0f;
+            _bank = 0f;
+            _forward = _spawnRotation * Vector3.forward;
+            _phaseTimer = Random.Range(0.5f, 2f);   // aynı karede hepsi kilit istemesin
+        }
+
+        private void TickCircuitTimer(float dt)
+        {
+            if (_airbase == null) return;
+            _circuitTimer -= dt;
+            if (_circuitTimer > 0f) return;
+
+            // Yaklaşma: önce pist ekseninin gerisindeki ara noktaya (dönüş payı), oradan son yaklaşmaya
+            _state = State.Approach;
+            _approachStage = _airbase.ApproachPoint - _airbase.Direction * 8f;
+            _escapeTimer = 0f;
+        }
+
+        /// <summary>Son yaklaşma: pist kilidi alınırsa süzülüp teker koyar; pist doluysa pas geçer (devriyeye döner, sonra yeniden dener).</summary>
+        private void BeginFinal()
+        {
+            if (_airbase.TryAcquire(this))
+            {
+                _state = State.Landing;
+                _touched = false;
+                return;
+            }
+            _state = State.Patrol;
+            _circuitTimer = 10f;
+            PickWaypoint();
+        }
+
+        private void TickAirfield(float dt)
+        {
+            Vector3 position = _rb.position;
+            Vector3 runwayDir = _airbase.Direction;
+            float groundY = _airbase.SurfaceY + _groundOffset;
+
+            switch (_state)
+            {
+                case State.Parked:
+                    _phaseTimer -= dt;
+                    if (_phaseTimer <= 0f && _airbase.TryAcquire(this)) _state = State.Taxi;
+                    else if (_phaseTimer <= 0f) _phaseTimer = 0.5f;
+                    break;
+
+                case State.Taxi:
+                {
+                    Vector3 hold = _airbase.Threshold;
+                    hold.y = groundY;
+                    Vector3 to = hold - position;
+                    to.y = 0f;
+                    if (to.sqrMagnitude > 0.09f)
+                    {
+                        // Pist başına yuvarlan (önce o yöne dön, sonra ilerle)
+                        Vector3 heading = to.normalized;
+                        _forward = Vector3.RotateTowards(Flatten(_forward).normalized, heading, 120f * Mathf.Deg2Rad * dt, 0f);
+                        bool facing = Vector3.Angle(_forward, heading) < 25f;
+                        _speed = Mathf.MoveTowards(_speed, facing ? _taxiSpeed : 0.5f, _acceleration * dt);
+                        position += _forward * Mathf.Min(_speed * dt, to.magnitude);
+                    }
+                    else
+                    {
+                        // Pist başında kalkış yönüne hizalan
+                        _speed = 0f;
+                        _forward = Vector3.RotateTowards(Flatten(_forward).normalized, runwayDir, 120f * Mathf.Deg2Rad * dt, 0f);
+                        if (Vector3.Angle(_forward, runwayDir) < 1f)
+                        {
+                            _forward = runwayDir;
+                            _state = State.TakeoffRoll;
+                        }
+                    }
+                    position.y = groundY;
+                    break;
+                }
+
+                case State.TakeoffRoll:
+                {
+                    _forward = runwayDir;
+                    _speed = Mathf.MoveTowards(_speed, _patrolSpeed, _acceleration * dt);
+                    position += _forward * (_speed * dt);
+                    position.y = groundY;
+                    float along = Vector3.Dot(position - _airbase.Threshold, runwayDir);
+                    if ((along >= _airbase.RunwayLength * _rotateFraction && _speed >= _patrolSpeed * 0.85f) || along >= _airbase.RunwayLength)
+                    {
+                        StartClimbout();
+                    }
+                    break;
+                }
+
+                case State.Climbout:
+                {
+                    _speed = Mathf.MoveTowards(_speed, _patrolSpeed, _acceleration * dt);
+                    Vector3 climb = Quaternion.AngleAxis(-_climbOutAngle, Vector3.Cross(Vector3.up, runwayDir)) * runwayDir;
+                    _forward = Vector3.RotateTowards(_forward, climb, 25f * Mathf.Deg2Rad * dt, 0f);
+                    position += _forward * (_speed * dt);
+                    if (position.y >= groundY + _climbOutHeight)
+                    {
+                        _state = State.Patrol;
+                        _circuitTimer = _circuitInterval;
+                        PickWaypoint();
+                    }
+                    break;
+                }
+
+                case State.Landing:
+                    TickLanding(ref position, runwayDir, groundY, dt);
+                    break;
+            }
+
+            _bank = Mathf.Lerp(_bank, 0f, 1f - Mathf.Exp(-_bankResponse * dt));
+            Quaternion rotation = Quaternion.LookRotation(_forward, Vector3.up) * Quaternion.Euler(0f, 0f, _bank);
+            _rb.MoveRotation(rotation);
+            _rb.MovePosition(position);
+        }
+
+        private void StartClimbout()
+        {
+            _state = State.Climbout;
+            _airbase.Release(this);   // pist boşaldı: sıradaki uçak _spacing sonra kalkabilir
+        }
+
+        /// <summary>
+        /// Süzülüş: yaklaşma noktasından teker koyma noktasına uzanan doğru üzerinde ileriye bakan hedefi izler (eksene oturur),
+        /// yüzeye değince _touchRollTime kadar pistte yuvarlanır, sonra tam güçle yeniden kalkar (touch-and-go).
+        /// </summary>
+        private void TickLanding(ref Vector3 position, Vector3 runwayDir, float groundY, float dt)
+        {
+            Vector3 touchdown = _airbase.Threshold + runwayDir * 4f;
+            touchdown.y = groundY;
+
+            if (_touched)
+            {
+                _forward = runwayDir;
+                _speed = Mathf.MoveTowards(_speed, _patrolSpeed * 0.7f, _acceleration * dt);
+                position += _forward * (_speed * dt);
+                position.y = groundY;
+                _phaseTimer -= dt;
+                float along = Vector3.Dot(position - _airbase.Threshold, runwayDir);
+                if (_phaseTimer <= 0f || along >= _airbase.RunwayLength * 0.6f) _state = State.TakeoffRoll;   // gaz ver, yeniden kalk
+                return;
+            }
+
+            Vector3 start = _airbase.ApproachPoint;
+            Vector3 line = touchdown - start;
+            float length = line.magnitude;
+            float s = Mathf.Clamp01(Vector3.Dot(position - start, line) / (length * length));
+            Vector3 aim = s >= 0.999f ? touchdown + runwayDir * 6f : Vector3.Lerp(start, touchdown, Mathf.Min(1f, s + 8f / length));
+            Vector3 desired = aim - position;
+            if (desired.sqrMagnitude > 0.0001f)
+            {
+                _forward = Vector3.RotateTowards(_forward, desired.normalized, _turnRate * 1.5f * Mathf.Deg2Rad * dt, 0f);
+            }
+            _speed = Mathf.MoveTowards(_speed, _patrolSpeed * 0.75f, _acceleration * dt);
+            position += _forward * (_speed * dt);
+
+            if (position.y <= groundY + 0.02f || (s >= 0.999f && Vector3.Dot(position - touchdown, runwayDir) >= 0f))
+            {
+                position.y = groundY;
+                _forward = runwayDir;
+                _touched = true;
+                _phaseTimer = _touchRollTime;
             }
         }
 
@@ -387,6 +605,7 @@ namespace AirfixDogfighter.AI
                 return GetLeadPoint(position);
             }
             _playerDistance = float.MaxValue;
+            if (_state == State.Approach) return _approachStage;
 
             _waypointTimer -= dt;
             if (_waypointTimer <= 0f || (_waypoint - position).sqrMagnitude < _waypointReachDistance * _waypointReachDistance)
@@ -427,6 +646,15 @@ namespace AirfixDogfighter.AI
 
         private void PickWaypoint()
         {
+            if (_patrolRoute != null && _patrolRoute.Count > 0)
+            {
+                // Sabit devriye rotası: ilk seçimde en yakın noktadan katıl, sonra sırayla
+                _routeIndex = _routeIndex < 0 ? _patrolRoute.Nearest(_transform.position) : _patrolRoute.Next(_routeIndex, ref _routeDirection);
+                _waypoint = _patrolRoute.GetPoint(_routeIndex);
+                _waypointTimer = _waypointTimeout;
+                return;
+            }
+
             _waypoint = _patrolCenter + new Vector3(
                 Random.Range(-_patrolExtents.x, _patrolExtents.x),
                 Random.Range(-_patrolExtents.y, _patrolExtents.y),
@@ -634,8 +862,8 @@ namespace AirfixDogfighter.AI
             _health -= amount;
             CombatFx.PlaySparks(point, normal, 6);
 
-            // Vurulunca saldırıya geç (oyuncu dışında kimse ateş etmiyor).
-            if (PlayerAvailable) _state = State.Attack;
+            // Vurulunca saldırıya geç (oyuncu dışında kimse ateş etmiyor). Pistteki / kalkış-iniş evresindeki uçak evresini bozmaz.
+            if (PlayerAvailable && (_state == State.Patrol || _state == State.Attack || _state == State.Approach)) _state = State.Attack;
 
             if (_health <= 0f)
             {
@@ -657,6 +885,7 @@ namespace AirfixDogfighter.AI
             _burstActive = false;
             SetFlash(false);
             Unregister();
+            if (_airbase != null) _airbase.Release(this);   // pistte vurulursa pist kilitli kalmasın
 
             CombatFx.PlayExplosion(_rb.position, 1.1f, _debrisColor, 10);
             DogfightScore.AddKill(_killScore);
@@ -687,6 +916,11 @@ namespace AirfixDogfighter.AI
             _smoke.Clear();
             SetPartsVisible(true);
             Register();
+            if (_airbase != null)
+            {
+                EnterParked();   // havada değil, park yerinde doğar; sırası gelince yeniden kalkar
+                return;
+            }
             PickWaypoint();
         }
 
