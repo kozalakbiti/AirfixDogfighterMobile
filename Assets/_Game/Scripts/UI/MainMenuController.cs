@@ -315,7 +315,9 @@ namespace AirfixDogfighter.UI
                 name.fontSizeMax = 30f;
             }
 
-            _schemeLabel = UiFactory.MakeText(p, "Selected", "", 28, UiFactory.Muted, TextAnchor.MiddleCenter, top, new Vector2(0f, -706f), new Vector2(inner, 50f), false);
+            // "Seçili" etiketi alttaki geri butonuna göre konumlanır (üstten -706 sabit konum, kısa/geniş ekranlarda
+            // panel ~810 px'e düşünce butonun altında kalıyordu). Buton üstü 102 px; etiket 108–148 aralığında.
+            _schemeLabel = UiFactory.MakeText(p, "Selected", "", 28, UiFactory.Muted, TextAnchor.MiddleCenter, new Vector2(0.5f, 0f), new Vector2(0f, 128f), new Vector2(inner, 40f), false);
             // Standart ASCII ok: özel ◀/◄ sembolü fontta yoktu (□ çıkıyordu)
             // Zemin neredeyse opak: yarı saydam buton arkadaki 3D masadaki yuvarlak objeyi (boya paleti vb.) butonun ortasında gösteriyordu.
             // "<" bir TMP zengin metin etiketi başlangıcı sayılmasın diye etikette rich text kapalı.

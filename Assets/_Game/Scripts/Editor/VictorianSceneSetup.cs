@@ -5145,9 +5145,11 @@ namespace AirfixDogfighter.EditorTools
                     plates++;
                 }
             }
-            Physics.SyncTransforms();
+            // Plakaları örttükleri zeminlerin gerçek yüzeyinin altına indir + çakışanları katmanla (Z-fighting yok; bkz. Airfix/7)
+            string layering = LayerSubfloorPlates(root.transform, floors, false);
 
             var sbOut = new System.Text.StringBuilder();
+            sbOut.Append("[").Append(layering).Append("] ");
             sbOut.Append("2. kat kotu ").Append((level / ToyScale).ToString("0.00")).Append(" m; zemin objesi ").Append(used.Count);
             AppendNames(sbOut, used, 10);
             sbOut.Append(" → ").Append(plates).Append(" alt plaka (kenarlardan 20 cm taşar, zemin materyali)");
