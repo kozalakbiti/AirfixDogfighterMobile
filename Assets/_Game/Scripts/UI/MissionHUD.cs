@@ -17,6 +17,8 @@ namespace AirfixDogfighter.UI
     {
         private const float ReferenceWidth = 1920f;
         private const float ReferenceHeight = 1080f;
+        private const float MissionPanelHeight = 160f;
+        private const string FreeFlightHint = "Konakta serbestçe uç  •  Çalışma odası pistine in: tamir & ikmal";
 
         [SerializeField] private MissionManager _mission;
         [SerializeField] private float _notificationDuration = 2.8f;
@@ -26,7 +28,18 @@ namespace AirfixDogfighter.UI
         private Font _font;
         private Sprite _solidSprite;
         private Text _titleText;
+        private Text _objectiveText;
         private Text _counterText;
+
+        // Pist ikmal bandı (RunwayResupply.StateChanged ile açılır/kapanır; görünürken yalnızca yüzde değişince metin yazılır)
+        private GameObject _resupplyBand;
+        private Text _resupplyText;
+        private Text _resupplyPercent;
+        private Image _resupplyFill;
+        private AirfixDogfighter.Flight.RunwayResupply _resupply;
+        private System.Action<AirfixDogfighter.Flight.RunwayResupply> _onResupply;
+        private int _shownPercent = -1;
+        private static readonly Color ResupplyColor = new Color(0.55f, 1f, 0.55f);
         private Image _progressFill;
         private CanvasGroup _toastGroup;
         private Text _toastText;
@@ -99,6 +112,7 @@ namespace AirfixDogfighter.UI
             _onTechChanged = RefreshTech;
             _onLevelUp = ShowLevelUp;
             _onWantedChanged = RefreshWanted;
+            _onResupply = OnResupplyChanged;
             Build();
         }
 
@@ -109,6 +123,7 @@ namespace AirfixDogfighter.UI
             TechLevelManager.Changed += _onTechChanged;
             TechLevelManager.LevelUp += _onLevelUp;
             AirfixDogfighter.AI.WantedSystem.Changed += _onWantedChanged;
+            AirfixDogfighter.Flight.RunwayResupply.StateChanged += _onResupply;
         }
 
         private void OnDisable()
@@ -118,6 +133,59 @@ namespace AirfixDogfighter.UI
             TechLevelManager.Changed -= _onTechChanged;
             TechLevelManager.LevelUp -= _onLevelUp;
             AirfixDogfighter.AI.WantedSystem.Changed -= _onWantedChanged;
+            AirfixDogfighter.Flight.RunwayResupply.StateChanged -= _onResupply;
+        }
+
+        // ---------------------------------------------------------------- Pist ikmal bandı
+
+        private void OnResupplyChanged(AirfixDogfighter.Flight.RunwayResupply resupply)
+        {
+            _resupply = resupply;
+            bool show = resupply != null && resupply.IsServicing;
+            if (_resupplyBand.activeSelf != show) _resupplyBand.SetActive(show);
+            if (!show) return;
+            _resupplyText.text = resupply.IsComplete ? AirfixDogfighter.Flight.RunwayResupply.DoneMessage : AirfixDogfighter.Flight.RunwayResupply.ServiceMessage;
+            _resupplyText.color = resupply.IsComplete ? _accentColor : ResupplyColor;
+            _shownPercent = -1;
+            UpdateResupply();
+        }
+
+        /// <summary>Bant görünürken: dolum çubuğu her kare, yüzde metni yalnızca değer değişince.</summary>
+        private void UpdateResupply()
+        {
+            float progress = _resupply.Progress01;
+            _resupplyFill.rectTransform.anchorMax = new Vector2(progress, 1f);
+            int percent = Mathf.RoundToInt(progress * 100f);
+            if (percent == _shownPercent) return;
+            _shownPercent = percent;
+            _resupplyPercent.text = "%" + percent;
+        }
+
+        /// <summary>Ekran ortasının altında: koyu cam bant, yeşil ikmal metni, dolum çubuğu ve yüzde.</summary>
+        private void BuildResupplyBand(RectTransform root)
+        {
+            Vector2 center = new Vector2(0.5f, 0.5f);
+            Image band = CreateImage("ResupplyBand", root, center, new Vector2(0f, -170f), new Vector2(900f, 110f), new Color(0.02f, 0.06f, 0.03f, 0.8f));
+            RectTransform rect = band.rectTransform;
+            CreateImage("BorderTop", rect, new Vector2(0.5f, 1f), new Vector2(0f, -2f), new Vector2(900f, 4f), ResupplyColor);
+            CreateImage("BorderBottom", rect, new Vector2(0.5f, 0f), new Vector2(0f, 2f), new Vector2(900f, 4f), ResupplyColor);
+
+            _resupplyText = CreateText("ResupplyText", rect, center, new Vector2(0f, 18f), new Vector2(880f, 50f), 36, TextAnchor.MiddleCenter, ResupplyColor);
+            var shadow = _resupplyText.gameObject.AddComponent<Shadow>();
+            shadow.effectColor = new Color(0f, 0f, 0f, 0.85f);
+            shadow.effectDistance = new Vector2(2f, -2f);
+
+            Image barBg = CreateImage("ResupplyBarBg", rect, center, new Vector2(-50f, -28f), new Vector2(700f, 14f), new Color(1f, 1f, 1f, 0.15f));
+            _resupplyFill = CreateImage("ResupplyBarFill", barBg.rectTransform, Vector2.zero, Vector2.zero, Vector2.zero, ResupplyColor);
+            RectTransform fill = _resupplyFill.rectTransform;
+            fill.anchorMin = Vector2.zero;
+            fill.anchorMax = new Vector2(0f, 1f);
+            fill.pivot = Vector2.zero;
+            fill.sizeDelta = Vector2.zero;
+            _resupplyPercent = CreateText("ResupplyPercent", rect, center, new Vector2(370f, -28f), new Vector2(120f, 36f), 28, TextAnchor.MiddleCenter, Color.white);
+
+            _resupplyBand = band.gameObject;
+            _resupplyBand.SetActive(false);
         }
 
         // ---------------------------------------------------------------- Aranma yıldızları
@@ -276,6 +344,7 @@ namespace AirfixDogfighter.UI
         private void Update()
         {
             if (_wantedRoot != null) UpdateWanted();
+            if (_resupply != null && _resupplyBand.activeSelf) UpdateResupply();
 
             if (_levelUpTimer > 0f)
             {
@@ -332,6 +401,7 @@ namespace AirfixDogfighter.UI
             }
             _victoryPanel.SetActive(victory);
             _titleText.text = _mission.Title;
+            _objectiveText.text = _mission.IsFreeFlight ? FreeFlightHint : _mission.Objective;
 
             if (_mission.IsFreeFlight)
             {
@@ -402,12 +472,20 @@ namespace AirfixDogfighter.UI
 
             // Sol üst: görev paneli
             Vector2 topLeft = new Vector2(0f, 1f);
-            RectTransform panel = CreateImage("MissionPanel", root, topLeft, new Vector2(30f, -30f), new Vector2(640f, 132f), _panelColor).rectTransform;
+            // Görev adı (1 satır) + aktif aşama hedefi (en fazla 2 satır) + sayaç + ilerleme çubuğu
+            RectTransform panel = CreateImage("MissionPanel", root, topLeft, new Vector2(30f, -30f), new Vector2(640f, MissionPanelHeight), _panelColor).rectTransform;
             panel.pivot = topLeft;
-            CreateImage("Accent", panel, topLeft, Vector2.zero, new Vector2(8f, 132f), _accentColor).rectTransform.pivot = topLeft;
-            _titleText = CreateText("Title", panel, topLeft, new Vector2(24f, -14f), new Vector2(600f, 64f), 26, TextAnchor.UpperLeft, Color.white);
+            CreateImage("Accent", panel, topLeft, Vector2.zero, new Vector2(8f, MissionPanelHeight), _accentColor).rectTransform.pivot = topLeft;
+            _titleText = CreateText("Title", panel, topLeft, new Vector2(24f, -12f), new Vector2(600f, 34f), 26, TextAnchor.UpperLeft, Color.white);
             _titleText.horizontalOverflow = HorizontalWrapMode.Wrap;
-            _counterText = CreateText("Counter", panel, topLeft, new Vector2(24f, -80f), new Vector2(600f, 30f), 24, TextAnchor.UpperLeft, _accentColor);
+            _titleText.resizeTextForBestFit = true;
+            _titleText.resizeTextMinSize = 18;
+            _titleText.resizeTextMaxSize = 26;
+            _objectiveText = CreateText("Objective", panel, topLeft, new Vector2(24f, -50f), new Vector2(600f, 56f), 22, TextAnchor.UpperLeft, new Color(1f, 1f, 1f, 0.85f));
+            _objectiveText.horizontalOverflow = HorizontalWrapMode.Wrap;
+            _objectiveText.verticalOverflow = VerticalWrapMode.Truncate;
+            _objectiveText.fontStyle = FontStyle.Normal;
+            _counterText = CreateText("Counter", panel, topLeft, new Vector2(24f, -112f), new Vector2(600f, 30f), 24, TextAnchor.UpperLeft, _accentColor);
 
             Image barBg = CreateImage("ProgressBg", panel, Vector2.zero, new Vector2(24f, 10f), new Vector2(592f, 6f), new Color(1f, 1f, 1f, 0.15f));
             barBg.rectTransform.pivot = Vector2.zero;
@@ -419,6 +497,7 @@ namespace AirfixDogfighter.UI
             fill.sizeDelta = Vector2.zero;
 
             BuildTechPanel(root, topLeft);
+            BuildResupplyBand(root);
             if (GameSettings.Mode == GameMode.FreeFlight) BuildWantedPanel(root);   // Hikaye modunda yok
 
             // Üst orta: bildirim şeridi (koyu cam + ince altın kenar çizgileri; konum/genişlik LayoutToast'ta)
@@ -500,7 +579,7 @@ namespace AirfixDogfighter.UI
         /// </summary>
         private void BuildTechPanel(RectTransform root, Vector2 topLeft)
         {
-            const float top = -172f, height = 96f;
+            const float top = -30f - MissionPanelHeight - 10f, height = 96f;
             RectTransform panel = CreateImage("TechPanel", root, topLeft, new Vector2(30f, top), new Vector2(640f, height), _panelColor).rectTransform;
             panel.pivot = topLeft;
             CreateImage("Accent", panel, topLeft, Vector2.zero, new Vector2(8f, height), _techColor).rectTransform.pivot = topLeft;
