@@ -99,13 +99,16 @@ namespace AirfixDogfighter.UI
         [SerializeField] private float _radarSize = 240f;
         [Tooltip("Sağ üst köşeye göre radar merkezi. Duraklat butonu (-430, -80), 100 px.")]
         [SerializeField] private Vector2 _radarPosition = new Vector2(-430f, -262f);
-        [Tooltip("Radar kenarına karşılık gelen dünya mesafesi (birim; dünya 10× ölçekli).")]
-        [SerializeField] private float _radarRange = 450f;
-        [Tooltip("Blip konum güncellemesi (Hz). Tarama çizgisi her kare döner.")]
+        // Yeni ad (eski _radarRange = 450 sahnede kayıtlıydı): yakınlaştırılmış çevre radarı varsayılanı geçerli olur.
+        [Tooltip("Yakınlaştırılmış radar: ekran kenarına karşılık gelen dünya mesafesi (birim). ~55 = oda + kapı + koridor.")]
+        [SerializeField] private float _radarZoomRange = 55f;
+        [Tooltip("Blip konum güncellemesi (Hz). Kat planı her kare kayar / döner.")]
         [SerializeField] private float _radarRefreshRate = 20f;
-        [Tooltip("Tarama çizgisi hızı (derece/sn).")]
-        [SerializeField] private float _radarSweepSpeed = 180f;
         [SerializeField] private Color _radarColor = new Color(0.35f, 1f, 0.45f, 1f);
+        [Tooltip("Kat planı çizgilerinin opaklığı (fosfor yeşili, _radarColor tonunda).")]
+        [SerializeField, Range(0f, 1f)] private float _radarPlanAlpha = 0.9f;
+        [Tooltip("1. ↔ 2. kat planı geçiş süresi (sn).")]
+        [SerializeField] private float _radarFloorFade = 0.35f;
 
         private VirtualJoystick _joystick;
         private System.Action _onControlsChanged;
@@ -196,8 +199,17 @@ namespace AirfixDogfighter.UI
         private readonly Vector3[] _rewardPositions = new Vector3[RadarStarBlips + RadarPickupBlips];
         private readonly bool[] _rewardIsStar = new bool[RadarStarBlips + RadarPickupBlips];
         private Vector3 _radarHeading = Vector3.forward;
-        private float _radarSweepAngle;
         private float _radarTimer;
+
+        // Kat planı (Resources/Radar, "Airfix/14" pişirir): dairesel maske içinde döner pivot + kayan ofset, iki kat dokusu
+        private RadarPlanInfo _planInfo;
+        private RectTransform _planPivot;
+        private RectTransform _planOffset;
+        private readonly RawImage[] _planFloors = new RawImage[2];
+        private float _planBlend = -1f;         // 0 = 1. kat, 1 = 2. kat (geçişte arada)
+        private float _planScale;               // piksel / dünya birimi
+        private Vector2 _planLastOffset = new Vector2(float.NaN, float.NaN);
+        private float _planLastYaw = float.NaN;
         private int _lastFuelPercent = -1;
         private int _lastFuelBand = -1;
         private bool _lastFuelWarning;
@@ -797,21 +809,17 @@ namespace AirfixDogfighter.UI
         // ---------------------------------------------------------------- Mini radar
 
         /// <summary>
-        /// Burun-yukarı radar: oyuncu merkezde sabit, dünya uçağın yönüne göre döner (K işareti kuzeyi gösterir).
-        /// Tarama çizgisi her kare; blipler _radarRefreshRate Hz'de: kırmızı üçgen düşman uçağı (uçuş yönüne döner), turuncu elmas yer hedefi
-        /// (tank, asker, kule/balon), parlak altın nokta yıldız / güçlendirme. Menzil dışı düşmanlar kenarda soluk.
+        /// Yakınlaştırılmış, burun-yukarı çevre radarı: oyuncu ikonu ve öndeki tarama konisi merkezde sabit; ~_radarZoomRange
+        /// birim yarıçaplı yakın çevrenin mimari kat planı (duvar, kapı açıklığı, merdiven, küvet / mutfak sınırları) uçağın
+        /// konumuna ve yönüne (yaw) göre HER KARE kayar ve döner — yalnızca iki RectTransform (ofset + pivot) değişir, doku
+        /// yeniden çizilmez. Kat: uçak y &lt; FloorSplit (32) → 1. kat planı, üstü → 2. kat planı (yumuşak geçiş).
+        /// Blipler _radarRefreshRate Hz'de ve aynı ölçekte: kırmızı üçgen düşman uçağı (menzil dışıysa kenarda soluk), turuncu
+        /// elmas yer hedefi, altın nokta yıldız / güçlendirme (bu ikisi yalnızca menzil içinde ve aynı katta).
         /// Havuzlanmış Image'lar, indeksli döngü — allocation yok.
         /// </summary>
         private void UpdateRadar()
         {
             if (_radarRoot == null) return;
-
-            _radarSweepAngle = Mathf.Repeat(_radarSweepAngle - _radarSweepSpeed * Time.deltaTime, 360f);
-            _radarSweep.localEulerAngles = new Vector3(0f, 0f, _radarSweepAngle);
-
-            _radarTimer -= Time.unscaledDeltaTime;
-            if (_radarTimer > 0f) return;
-            _radarTimer = 1f / Mathf.Max(1f, _radarRefreshRate);
 
             Transform t = _aircraft.transform;
             Vector3 origin = t.position;
@@ -819,14 +827,21 @@ namespace AirfixDogfighter.UI
             fwd.y = 0f;
             if (fwd.sqrMagnitude > 0.0025f) _radarHeading = fwd.normalized;   // dik tırmanışta son yön korunur
             fwd = _radarHeading;
-            var right = new Vector3(fwd.z, 0f, -fwd.x);
-
             float yaw = Mathf.Atan2(fwd.x, fwd.z) * Mathf.Rad2Deg;
+
+            UpdateRadarPlan(origin, yaw);
+
+            _radarTimer -= Time.unscaledDeltaTime;
+            if (_radarTimer > 0f) return;
+            _radarTimer = 1f / Mathf.Max(1f, _radarRefreshRate);
+
+            var right = new Vector3(fwd.z, 0f, -fwd.x);
             _radarNorth.localEulerAngles = new Vector3(0f, 0f, yaw);
             _radarNorthLabel.localEulerAngles = new Vector3(0f, 0f, -yaw);
 
-            float radius = _radarSize * 0.5f * RadarScreenFrac - 6f;   // CRT ekran yarıçapı (bezelin içi)
-            float scale = radius / Mathf.Max(1f, _radarRange);
+            float radius = RadarRadius;
+            float scale = radius / Mathf.Max(1f, _radarZoomRange);
+            bool upper = IsUpperFloor(origin.y);
 
             int enemy = 0, ground = 0;
             var targets = TargetRegistry.Targets;
@@ -835,14 +850,15 @@ namespace AirfixDogfighter.UI
                 ITargetable target = targets[i];
                 if (!TargetRegistry.IsValid(target) || target is DoorSwitchTarget) continue;
 
-                Vector3 d = target.AimPoint - origin;
+                Vector3 aim = target.AimPoint;
+                Vector3 d = aim - origin;
                 var p = new Vector2(Vector3.Dot(d, right), Vector3.Dot(d, fwd)) * scale;
                 float m = p.magnitude;
                 bool edge = m > radius;
-                if (edge) p *= radius / m;
 
                 if (target is EnemyFighterAI)
                 {
+                    if (edge) p *= radius / m;   // uzaktaki düşman uçağı: kenarda soluk yön göstergesi
                     if (enemy < _enemyBlips.Length)
                     {
                         Image blip = _enemyBlips[enemy++];
@@ -852,9 +868,9 @@ namespace AirfixDogfighter.UI
                         if (vx * vx + vy * vy > 0.01f) blip.rectTransform.localEulerAngles = new Vector3(0f, 0f, -Mathf.Atan2(vx, vy) * Mathf.Rad2Deg);
                     }
                 }
-                else if (ground < _groundBlips.Length)
+                else if (!edge && IsUpperFloor(aim.y) == upper && ground < _groundBlips.Length)
                 {
-                    PlaceBlip(_groundBlips[ground++], p, edge);
+                    PlaceBlip(_groundBlips[ground++], p, false);   // yer hedefi: yalnızca yakın çevrede ve aynı katta
                 }
             }
             HideBlips(_enemyBlips, enemy, ref _enemyBlipCount);
@@ -868,6 +884,7 @@ namespace AirfixDogfighter.UI
                 Vector3 d = _rewardPositions[i] - origin;
                 var p = new Vector2(Vector3.Dot(d, right), Vector3.Dot(d, fwd)) * scale;
                 if (p.sqrMagnitude > radius * radius) continue;   // ödüller yalnızca menzil içinde
+                if (IsUpperFloor(_rewardPositions[i].y) != upper) continue;   // ve aynı katta
                 if (_rewardIsStar[i])
                 {
                     if (stars < _starBlips.Length) PlaceBlip(_starBlips[stars++], p, false);
@@ -879,6 +896,49 @@ namespace AirfixDogfighter.UI
             }
             HideBlips(_starBlips, stars, ref _starBlipCount);
             HideBlips(_pickupBlips, pickups, ref _pickupBlipCount);
+        }
+
+        /// <summary>CRT ekran yarıçapı (bezelin içi, piksel).</summary>
+        private float RadarRadius => _radarSize * 0.5f * RadarScreenFrac - 6f;
+
+        private bool IsUpperFloor(float y) => y >= (_planInfo != null ? _planInfo.FloorSplit : 32f);
+
+        /// <summary>
+        /// Kat planını her kare konumlar: ofset = -(oyuncunun plan içindeki konumu) × ölçek, pivot açısı = yaw (burun yukarı).
+        /// Yalnızca değer gerçekten değişince yazılır; kat geçişinde iki dokunun alfası _radarFloorFade sürede karışır.
+        /// </summary>
+        private void UpdateRadarPlan(Vector3 position, float yaw)
+        {
+            if (_planInfo == null || _planOffset == null) return;
+
+            float halfW = _planInfo.Width * _planInfo.Cell * 0.5f, halfH = _planInfo.Height * _planInfo.Cell * 0.5f;
+            var offset = new Vector2(-(position.x - _planInfo.MinX - halfW) * _planScale, -(position.z - _planInfo.MinZ - halfH) * _planScale);
+            if (float.IsNaN(_planLastOffset.x) || (offset - _planLastOffset).sqrMagnitude > 0.0025f)
+            {
+                _planOffset.anchoredPosition = offset;
+                _planLastOffset = offset;
+            }
+            if (float.IsNaN(_planLastYaw) || Mathf.Abs(Mathf.DeltaAngle(yaw, _planLastYaw)) > 0.05f)
+            {
+                _planPivot.localEulerAngles = new Vector3(0f, 0f, yaw);
+                _planLastYaw = yaw;
+            }
+
+            float target = IsUpperFloor(position.y) ? 1f : 0f;
+            if (Mathf.Approximately(_planBlend, target)) return;
+            _planBlend = _planBlend < 0f ? target : Mathf.MoveTowards(_planBlend, target, Time.unscaledDeltaTime / Mathf.Max(0.01f, _radarFloorFade));
+            SetPlanAlpha(_planFloors[0], 1f - _planBlend);
+            SetPlanAlpha(_planFloors[1], _planBlend);
+        }
+
+        private void SetPlanAlpha(RawImage image, float k)
+        {
+            if (image == null) return;
+            Color c = _radarColor;
+            c.a = _radarPlanAlpha * k;
+            image.color = c;
+            bool on = k > 0.001f;
+            if (image.enabled != on) image.enabled = on;
         }
 
         private static void PlaceBlip(Image blip, Vector2 position, bool edge)
@@ -1398,9 +1458,12 @@ namespace AirfixDogfighter.UI
             _radarRoot.gameObject.AddComponent<Canvas>();
 
             CreateImage("Screen", _radarRoot, center, Vector2.zero, new Vector2(s, s), _radarScreenSprite, Color.white);
+            BuildRadarPlan(center);
 
+            // Sabit öne bakan tarama konisi (burun yukarı = uçağın önü); dönmez
             _radarSweep = CreateRect("Sweep", _radarRoot, center, Vector2.zero, new Vector2(s, s));
             CreateImage("Cone", _radarSweep, center, Vector2.zero, new Vector2(s, s), _radarSweepSprite, _radarColor);
+            _radarSweep.localEulerAngles = new Vector3(0f, 0f, -12f);   // ~24° iz sola uzanır → koni burnun tam önünde ortalı
 
             RectTransform layer = CreateRect("Blips", _radarRoot, center, Vector2.zero, new Vector2(s, s));
             _pickupBlips = CreateBlips(layer, RadarPickupBlips, _glowSprite, 10f, new Color(1f, 0.93f, 0.55f, 1f));
@@ -1430,6 +1493,48 @@ namespace AirfixDogfighter.UI
             labelShadow.effectDistance = new Vector2(1f, -1f);
 
             _radarRoot.gameObject.SetActive(_aircraft != null);
+        }
+
+        /// <summary>
+        /// Kat planı katmanı: dairesel maske (CRT ekranı) → döner pivot (yaw) → kayan ofset → iki kat RawImage'ı
+        /// (Resources/Radar/RadarPlan_F1/_F2, beyaz + alfa → _radarColor). Plan yoksa (Airfix/14 çalıştırılmamış) radar eskisi gibi
+        /// yalnızca bliplerle çalışır.
+        /// </summary>
+        private void BuildRadarPlan(Vector2 center)
+        {
+            var json = Resources.Load<TextAsset>("Radar/RadarPlan");
+            Texture2D f1 = Resources.Load<Texture2D>("Radar/RadarPlan_F1");
+            Texture2D f2 = Resources.Load<Texture2D>("Radar/RadarPlan_F2");
+            if (json == null || f1 == null || f2 == null) return;
+            _planInfo = JsonUtility.FromJson<RadarPlanInfo>(json.text);
+            if (_planInfo == null || _planInfo.Width <= 0 || _planInfo.Cell <= 0f) { _planInfo = null; return; }
+
+            float radius = RadarRadius;
+            _planScale = radius / Mathf.Max(1f, _radarZoomRange);
+            Image mask = CreateImage("PlanMask", _radarRoot, center, Vector2.zero, new Vector2(radius * 2f, radius * 2f), _discSprite, Color.white);
+            mask.raycastTarget = false;
+            mask.gameObject.AddComponent<Mask>().showMaskGraphic = false;
+
+            _planPivot = CreateRect("PlanPivot", mask.rectTransform, center, Vector2.zero, Vector2.zero);
+            Vector2 size = new Vector2(_planInfo.Width, _planInfo.Height) * (_planInfo.Cell * _planScale);
+            _planOffset = CreateRect("PlanOffset", _planPivot, center, Vector2.zero, size);
+            Texture2D[] textures = { f1, f2 };
+            for (int i = 0; i < 2; i++)
+            {
+                var go = new GameObject(i == 0 ? "Floor1" : "Floor2", typeof(RectTransform));
+                var rt = (RectTransform)go.transform;
+                rt.SetParent(_planOffset, false);
+                rt.anchorMin = Vector2.zero;
+                rt.anchorMax = Vector2.one;
+                rt.offsetMin = Vector2.zero;
+                rt.offsetMax = Vector2.zero;
+                RawImage img = go.AddComponent<RawImage>();
+                img.texture = textures[i];
+                img.raycastTarget = false;
+                _planFloors[i] = img;
+                SetPlanAlpha(img, 0f);
+            }
+            _planBlend = -1f;   // ilk karede geçişsiz doğru kat
         }
 
         private static Image[] CreateBlips(RectTransform layer, int count, Sprite sprite, float size, Color color)

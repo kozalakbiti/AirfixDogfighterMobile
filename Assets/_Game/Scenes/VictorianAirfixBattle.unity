@@ -9501,10 +9501,11 @@ MonoBehaviour:
   _armorColor: {r: 0.4, g: 0.92, b: 0.45, a: 1}
   _radarSize: 220
   _radarPosition: {x: -430, y: -254}
-  _radarRange: 450
+  _radarZoomRange: 55
   _radarRefreshRate: 20
-  _radarSweepSpeed: 180
   _radarColor: {r: 0.35, g: 1, b: 0.45, a: 1}
+  _radarPlanAlpha: 0.9
+  _radarFloorFade: 0.35
 --- !u!4 &121731620
 Transform:
   m_ObjectHideFlags: 0
