@@ -42,17 +42,9 @@ namespace AirfixDogfighter.Core
         private const string LockedMessage = "Kapı kilitli! Önce Avcı Okulu eğitimini tamamla.";
         private const string TechGrantMessage = "KOMUTANLIK TAKVİYESİ: Teknoloji Seviyesi 2 onaylandı!";
 
-        private static readonly string[] MissionNames =
-        {
-            "Avcı Okulu", "İlk Keşif ve Devriye", "Tank Konvoyu Pususu", "Karargah Telsiz Sabotajı",
-            "Küvet Donanması", "Mutfak Baskını", "Düşman Hava Üssü Kuşatması", "Büyük Final: Göklerin Hakimi"
-        };
-
-        private static readonly string[] MissionPlaces =
-        {
-            "Çalışma Odası", "Alt Kat Salon", "Alt Kat Salon", "Alt Kat Kara Üssü",
-            "Banyo", "Üst Kat Amerikan Mutfak", "Üst Kat Hava Üssü", "Tüm Konak"
-        };
+        // Görev adları / yerleri ana menü görev defteriyle ortak (CampaignData)
+        private static readonly string[] MissionNames = CampaignData.MissionNames;
+        private static readonly string[] MissionPlaces = CampaignData.MissionPlaces;
 
         private static readonly string[] MissionDone =
         {
@@ -255,7 +247,10 @@ namespace AirfixDogfighter.Core
             if (player != null && player.GetComponent<RunwayResupply>() == null) player.gameObject.AddComponent<RunwayResupply>();
         }
 
-        /// <summary>Hikaye: yalnızca Görev 1'in yer hedefleri etkin; çalışma odası kapısı kapalı ve kilitli.</summary>
+        /// <summary>
+        /// Hikaye: ana menü görev defterinde seçilen görevden başlar (CampaignData.StartMission). Görev 1: çalışma odası kapısı
+        /// kapalı ve kilitli. Sonraki bir görevden başlanırsa kapı açılır ve Avcı Okulu ödülü (Teknoloji Seviyesi 2) verilir.
+        /// </summary>
         private void StartStory()
         {
             for (int i = 0; i < _enemies.Length; i++)
@@ -263,8 +258,19 @@ namespace AirfixDogfighter.Core
                 // Kule / telsiz / vazo sahnede kalır (önceden vurulursa kendi aşamasında sayılmış olur)
                 if (_enemies[i].Prop == null && !_enemies[i].IsStructure && _enemies[i].GameObject != null) _enemies[i].GameObject.SetActive(false);
             }
-            SetSwitchesLocked(_studyKeyword, true);
-            EnterStage(Stage.Mission1);
+
+            int start = CampaignData.StartMission;
+            if (start == StudyMission)
+            {
+                SetSwitchesLocked(_studyKeyword, true);
+            }
+            else
+            {
+                SetSwitchesLocked(_studyKeyword, false);
+                OpenSwitches(_studyKeyword);
+                while (TechLevelManager.Level < RequiredTechLevel) TechLevelManager.AddStar();
+            }
+            EnterStage((Stage)start);
             Evaluate(true);
         }
 
@@ -585,6 +591,7 @@ namespace AirfixDogfighter.Core
         /// <summary>Biten görevin ödülü: (Görev 1) kapı açılır + "GÖREV n TAMAMLANDI!" bildirimi.</summary>
         private void CompleteStage(Stage stage)
         {
+            CampaignData.MarkCompleted((int)stage);   // görev defterinde ✓ + sonraki görev açılır (görev başına bir kez)
             if (stage == Stage.Mission1)
             {
                 SetSwitchesLocked(_studyKeyword, false);

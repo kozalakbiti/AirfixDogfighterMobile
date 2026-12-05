@@ -85,6 +85,7 @@ namespace AirfixDogfighter.EditorTools
             Transform books = BuildBookStation(root, controller, paper, pinRed, darkWood);
             BuildDeskClutter(root, metal);
             BuildModelingDetails(root, metal);
+            ApplyMenuStationExtras(root, controller);   // hangar = HİKAYE SEFERİ, panodaki harita = SERBEST UÇUŞ (Airfix/1b)
 
             var so = new SerializedObject(controller);
             SetObject(so, "_camera", cam);

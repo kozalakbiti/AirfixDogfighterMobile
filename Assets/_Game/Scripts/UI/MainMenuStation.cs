@@ -3,11 +3,13 @@ using UnityEngine.EventSystems;
 
 namespace AirfixDogfighter.UI
 {
+    /// <summary>Masadaki istasyonlar. Değerler sahnede serileştirilir: sıra değişmez (Play = hangar = HİKAYE SEFERİ).</summary>
     public enum MainMenuStationKind
     {
-        Play,
-        Paint,
-        Settings
+        Play = 0,
+        Paint = 1,
+        Settings = 2,
+        FreeFlight = 3
     }
 
     /// <summary>

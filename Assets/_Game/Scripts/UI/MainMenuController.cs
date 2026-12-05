@@ -7,8 +7,11 @@ namespace AirfixDogfighter.UI
 {
     /// <summary>
     /// Maketçi çalışma masası ana menüsü. 3D istasyonlar (MainMenuStation) tıklanınca:
-    ///  • OYNA / GÖREVLER → koyu cam mod seçim penceresi: HİKAYE GÖREVİ (4 bölüm) ya da SERBEST UÇUŞ (tüm kapılar açık,
-    ///    zamansız); seçilen mod GameSettings.Mode (PlayerPrefs) ile savaş sahnesine aktarılır ve sahne yüklenir,
+    ///  • HİKAYE SEFERİ (maket hangar / pist) → görev defteri: sol üstte TARAF SEÇİMİ, sol altta 8 görevlik GÖREV SEÇİMİ
+    ///    (tamamlanan ✓, kilitli / açık durumu), sağda daktilo yazılı GÖREV BRİFİNGİ, altta sarı bantlı GERİ / BAŞLA notları.
+    ///    BAŞLA: GameSettings.Mode = Story + CampaignData.StartMission ile savaş sahnesi yüklenir,
+    ///  • SERBEST UÇUŞ (mantar panodaki harita) → doğrudan Serbest Uçuş modunda savaş sahnesi,
+    ///  • Sağ alttaki sarı bantlı ÇIKIŞ notu → Application.Quit (editörde Play modu durur),
     ///  • UÇAK &amp; BOYA → kamera maket uçağa yakınlaşır; 6 uçak modelinden ve 3 boya deseninden biri seçilir (ikisi de
     ///    PlayerPrefs'e kaydedilir). Sol alttaki stat kartı seçili uçağın HIZ / KONTROL / YAKIT / ZIRH kademelerini (1–4,
     ///    PlaneStats) gösterir; aynı kademeler savaş sahnesinde uçuşa uygulanır,
@@ -17,7 +20,7 @@ namespace AirfixDogfighter.UI
     /// </summary>
     public sealed class MainMenuController : MonoBehaviour
     {
-        private enum MenuState { Idle, ModeSelect, Paint, Settings, Loading }
+        private enum MenuState { Idle, Campaign, Paint, Settings, Loading }
 
         [Header("Kamera")]
         [SerializeField] private Camera _camera;
@@ -41,7 +44,34 @@ namespace AirfixDogfighter.UI
         private float _moveTime = -1f;
         private Quaternion _planeStartRotation;
 
-        private GameObject _hint, _modePanel, _paintPanel, _statsPanel, _settingsPanel, _loading;
+        private GameObject _hint, _quit, _campaignPanel, _paintPanel, _statsPanel, _settingsPanel, _loading;
+
+        // Görev defteri (kağıt / mürekkep teması)
+        private static readonly Color PaperColor = new Color(0.96f, 0.93f, 0.84f, 1f);
+        private static readonly Color AgedPaper = new Color(0.9f, 0.84f, 0.69f, 1f);
+        private static readonly Color Ink = new Color(0.13f, 0.13f, 0.17f, 1f);
+        private static readonly Color FadedInk = new Color(0.45f, 0.44f, 0.42f, 1f);
+        private static readonly Color RedInk = new Color(0.74f, 0.1f, 0.08f, 1f);
+        private static readonly Color BlueInk = new Color(0.12f, 0.27f, 0.55f, 1f);
+        private static readonly Color RuleBlue = new Color(0.45f, 0.62f, 0.82f, 0.45f);
+        private static readonly Color MarginRed = new Color(0.85f, 0.3f, 0.3f, 0.55f);
+        private static readonly Color NoteYellow = new Color(1f, 0.87f, 0.36f, 1f);
+        private static readonly Color Tape = new Color(0.97f, 0.9f, 0.62f, 0.78f);
+        private static readonly Color Highlighter = new Color(1f, 0.92f, 0.25f, 0.6f);
+        private const string Typewriter = "<mspace=0.6em>";   // daktilo hissi: eşit aralıklı karakterler (TMP zengin metin)
+
+        private int _selectedMission;
+        private readonly Image[] _missionHighlights = new Image[CampaignData.MissionCount];
+        private readonly TMP_Text[] _missionLabels = new TMP_Text[CampaignData.MissionCount];
+        private readonly TMP_Text[] _missionStatus = new TMP_Text[CampaignData.MissionCount];
+        private readonly GameObject[] _missionChecks = new GameObject[CampaignData.MissionCount];
+        private readonly Button[] _missionButtons = new Button[CampaignData.MissionCount];
+        private readonly Image[] _sideFrames = new Image[2];
+        private readonly TMP_Text[] _sideLabels = new TMP_Text[2];
+        private TMP_Text _briefNumber, _briefTitle, _briefPlace, _briefStory, _briefGoals, _briefStatus;
+        private Button _startButton;
+        private TMP_Text _startLabel;
+        private RectTransform _campaignContent;
         private readonly Image[] _schemeFrames = new Image[3];
         private readonly Image[] _modelFrames = new Image[6];
 
@@ -113,20 +143,26 @@ namespace AirfixDogfighter.UI
             switch (kind)
             {
                 case MainMenuStationKind.Play:
-                    _state = MenuState.ModeSelect;
-                    _hint.SetActive(false);
-                    _modePanel.SetActive(true);
+                    _state = MenuState.Campaign;
+                    SetIdleUi(false);
+                    _selectedMission = CampaignData.NextMission();
+                    RefreshCampaign();
+                    _campaignPanel.SetActive(true);
+                    FitCampaign();
+                    break;
+                case MainMenuStationKind.FreeFlight:
+                    StartGame(GameMode.FreeFlight);
                     break;
                 case MainMenuStationKind.Paint:
                     _state = MenuState.Paint;
-                    _hint.SetActive(false);
+                    SetIdleUi(false);
                     _paintPanel.SetActive(true);
                     _statsPanel.SetActive(true);
                     MoveCamera(_paintPose);
                     break;
                 case MainMenuStationKind.Settings:
                     _state = MenuState.Settings;
-                    _hint.SetActive(false);
+                    SetIdleUi(false);
                     _invertToggle.SetIsOnWithoutNotify(GameSettings.InvertY); // kayıtla senkron tik
                     _gyroToggle.SetIsOnWithoutNotify(GameSettings.GyroEnabled);
                     UiFactory.SetChoice(_qualityButtons, GameSettings.GraphicsQuality);
@@ -144,23 +180,66 @@ namespace AirfixDogfighter.UI
             }
             GameSettings.Save();
             _state = MenuState.Idle;
-            _modePanel.SetActive(false);
+            _campaignPanel.SetActive(false);
             _paintPanel.SetActive(false);
             _statsPanel.SetActive(false);
             _settingsPanel.SetActive(false);
-            _hint.SetActive(true);
+            SetIdleUi(true);
         }
 
-        /// <summary>Mod seçildi: GameSettings.Mode (PlayerPrefs "Airfix_GameMode") kaydedilir, savaş sahnesi yüklenir.</summary>
+        /// <summary>Masa görünümünün ipucu şeridi ve ÇIKIŞ notu (yalnızca boşta görünür).</summary>
+        private void SetIdleUi(bool on)
+        {
+            _hint.SetActive(on);
+            _quit.SetActive(on);
+        }
+
+        /// <summary>
+        /// Mod seçildi: GameSettings.Mode (PlayerPrefs "Airfix_GameMode") kaydedilir, savaş sahnesi yüklenir. Serbest Uçuş masadan
+        /// (boşta), Hikaye görev defterinin BAŞLA notundan gelir.
+        /// </summary>
         private void StartGame(GameMode mode)
         {
-            if (_state != MenuState.ModeSelect) return;   // çift dokunma
+            bool allowed = mode == GameMode.FreeFlight ? _state == MenuState.Idle : _state == MenuState.Campaign;
+            if (!allowed) return;   // çift dokunma / yanlış ekran
             _state = MenuState.Loading;
             GameSettings.Mode = mode;
             GameSettings.Save();
-            _modePanel.SetActive(false);
+            _campaignPanel.SetActive(false);
+            SetIdleUi(false);
             _loading.SetActive(true);
             GameSettings.LoadScene(GameSettings.BattleSceneName, GameSettings.BattleScenePath);
+        }
+
+        private void StartCampaign()
+        {
+            if (!CampaignData.IsUnlocked(_selectedMission)) return;
+            CampaignData.StartMission = _selectedMission;
+            StartGame(GameMode.Story);
+        }
+
+        private void SelectMission(int index)
+        {
+            if (!CampaignData.IsUnlocked(index) || index == _selectedMission) return;
+            _selectedMission = index;
+            RefreshCampaign();
+        }
+
+        private void SelectSide(int side)
+        {
+            CampaignData.Side = side == 1 ? CampaignSide.Axis : CampaignSide.Allies;
+            GameSettings.Save();
+            RefreshCampaign();
+        }
+
+        private static void QuitGame()
+        {
+            GameSettings.Save();
+#if UNITY_EDITOR
+            UnityEditor.EditorApplication.isPlaying = false;
+#else
+            Application.Quit();
+#endif
         }
 
         private void MoveCamera(Transform pose)
@@ -235,13 +314,21 @@ namespace AirfixDogfighter.UI
             var center = new Vector2(0.5f, 0.5f);
 
             // Alt ipucu
-            Image hint = UiFactory.MakeImage(safe, "Hint", new Vector2(0.5f, 0f), new Vector2(0f, 70f), new Vector2(1100f, 84f), UiFactory.Glass);
+            Image hint = UiFactory.MakeImage(safe, "Hint", new Vector2(0.5f, 0f), new Vector2(0f, 70f), new Vector2(1180f, 84f), UiFactory.Glass);
             UiFactory.AddFrame(hint);
-            UiFactory.MakeText(hint.transform, "Text", "Masadaki bir karta dokun:  OYNA  •  UÇAK & BOYA  •  AYARLAR", 32, UiFactory.Cream,
-                TextAnchor.MiddleCenter, center, Vector2.zero, new Vector2(1080f, 84f));
+            TMP_Text hintText = UiFactory.MakeText(hint.transform, "Text",
+                "Masaya dokun:  HİKAYE SEFERİ (hangar)  •  SERBEST UÇUŞ (pano haritası)  •  UÇAK & BOYA  •  AYARLAR (kitaplar)",
+                30, UiFactory.Cream, TextAnchor.MiddleCenter, center, Vector2.zero, new Vector2(1140f, 84f));
+            hintText.enableAutoSizing = true;
+            hintText.fontSizeMin = 20f;
+            hintText.fontSizeMax = 30f;
+            hintText.textWrappingMode = TMPro.TextWrappingModes.NoWrap;
             _hint = hint.gameObject;
 
-            BuildModePanel(canvas);
+            // Sağ alt: sarı bantlı kağıt not ÇIKIŞ butonu (ipucu şeridiyle çakışmaz: şerit ortada ±590 px)
+            _quit = NoteButton(safe, "Quit", "ÇIKIŞ", new Vector2(1f, 0f), new Vector2(-180f, 80f), new Vector2(250f, 96f), 4f, QuitGame, out _).gameObject;
+
+            BuildCampaignPanel(canvas);
             BuildPaintPanel(safe);
             BuildStatsPanel(safe);
             BuildSettingsPanel(canvas);
@@ -253,57 +340,260 @@ namespace AirfixDogfighter.UI
             _loading.SetActive(false);
         }
 
+        // ---------------------------------------------------------------- HİKAYE SEFERİ görev defteri
+
         /// <summary>
-        /// OYNA / GÖREVLER mod seçim penceresi: ekranı karartan perde + ortada koyu yarı saydam cam panel (altın çerçeve),
-        /// yan yana iki büyük mod kartı (başlık, açıklama, son seçilen mod altın çerçeveyle işaretli) ve "&lt; Masaya Dön".
+        /// Görev defteri ekranı (1920×1080 referans, ortadan konumlu):
+        ///  • sol: spiralli defter kapağı üstünde iki sayfa — üstte TARAF SEÇİMİ (Müttefikler / Mihver, kırmızı mürekkeple daire),
+        ///    altta GÖREV SEÇİMİ (8 satır: fosforlu kalemle seçili satır, kırmızı ✓ tamamlandı, AÇIK / KİLİTLİ),
+        ///  • sağ: hafif eğik, eskimiş daktilo kağıdı GÖREV BRİFİNGİ (görev no, başlık, bölge + taraf, hikâye, hedefler, durum),
+        ///  • alt köşeler: sarı bantlı GERİ (sol) ve BAŞLA (sağ) notları.
+        /// Hepsi Awake'te bir kez kurulur; metinler yalnızca seçim değişince RefreshCampaign ile yazılır.
+        /// Yerleşim: defter -905…-135 (x), brifing -30…+880 (x); dikeyde -385…+455; notlar -507…-423 → çakışma yok.
         /// </summary>
-        private void BuildModePanel(RectTransform canvas)
+        private void BuildCampaignPanel(RectTransform canvas)
         {
             var center = new Vector2(0.5f, 0.5f);
-            var top = new Vector2(0.5f, 1f);
-            Image dim = UiFactory.MakeFill(canvas, "ModeDim", new Color(0f, 0f, 0f, 0.5f));
-            Image panel = UiFactory.MakeImage(dim.transform, "ModePanel", center, Vector2.zero, new Vector2(1180f, 680f), UiFactory.Glass);
-            UiFactory.AddFrame(panel);
-            Transform p = panel.transform;
+            Image dim = UiFactory.MakeFill(canvas, "CampaignDim", new Color(0.03f, 0.025f, 0.02f, 0.72f));
+            // 1920×1080 içerik kutusu: geniş (20:9) ekranlarda tuval 1080'den kısa kalır → açılışta FitCampaign ile sığacak kadar küçülür
+            _campaignContent = UiFactory.MakeRect(dim.transform, "Content", center, center, Vector2.zero,
+                new Vector2(UiFactory.ReferenceWidth, UiFactory.ReferenceHeight));
+            Transform root = _campaignContent;
 
-            UiFactory.MakeText(p, "Title", "OYUN MODU SEÇ", 54, UiFactory.Gold, TextAnchor.MiddleCenter, top, new Vector2(0f, -62f), new Vector2(1100f, 80f));
-
-            string[] titles = { "HİKAYE GÖREVİ", "SERBEST UÇUŞ" };
-            string[] badges = { "4 BÖLÜM", "PRATİK / KEŞİF" };
-            string[] details =
+            // --- Sol: defter kapağı + spiral
+            const float bookX = -520f;
+            Paper(root, "NotebookCover", center, new Vector2(bookX, 35f), new Vector2(800f, 880f), new Color(0.36f, 0.14f, 0.1f, 1f), 0f);
+            for (int i = 0; i < 15; i++)
             {
-                "Bölüm 1: Ana Salonu temizle\nBölüm 2: Kapı anahtarlarını vur\nBölüm 3: Çalışma Odasını temizle\nBölüm 4: Banyo ve odaları temizle",
-                "Tüm oda kapıları açık\nGörev ve süre sınırı yok\nDüşmanlar yeniden doğar\nKonakta özgürce uç ve pratik yap"
-            };
-            GameMode[] modes = { GameMode.Story, GameMode.FreeFlight };
-            GameMode last = GameSettings.Mode;
-            const float cardW = 520f, cardH = 420f;
-            for (int i = 0; i < 2; i++)
-            {
-                GameMode mode = modes[i];
-                Vector2 pos = new Vector2((i == 0 ? -1f : 1f) * (cardW * 0.5f + 20f), 15f);
-                Image frame = SelectionFrame(p, "Frame_" + mode, center, pos, new Vector2(cardW + 10f, cardH + 10f));
-                frame.color = mode == last ? UiFactory.Gold : Color.clear;
-                Button card = UiFactory.MakeButton(p, "Mode_" + mode, null, center, pos, new Vector2(cardW, cardH),
-                    new Color32(24, 31, 44, 235), UiFactory.Cream, 30, () => StartGame(mode));
-                Transform c = card.transform;
-                UiFactory.MakeText(c, "Title", titles[i], 44, UiFactory.Gold, TextAnchor.MiddleCenter, top, new Vector2(0f, -62f), new Vector2(cardW - 40f, 64f));
-                UiFactory.MakeText(c, "Badge", badges[i], 26, UiFactory.Muted, TextAnchor.MiddleCenter, top, new Vector2(0f, -112f), new Vector2(cardW - 40f, 40f));
-                UiFactory.MakeImage(c, "Rule", top, new Vector2(0f, -142f), new Vector2(cardW - 120f, 2f), UiFactory.FrameGold);
-                TMP_Text body = UiFactory.MakeText(c, "Details", details[i], 28, UiFactory.Cream, TextAnchor.UpperCenter, top,
-                    new Vector2(0f, -265f), new Vector2(cardW - 60f, 210f), false);
-                body.lineSpacing = 12f;
-                UiFactory.MakeText(c, "Start", "BAŞLA  >", 30, UiFactory.Gold, TextAnchor.MiddleCenter, new Vector2(0.5f, 0f), new Vector2(0f, 38f), new Vector2(cardW - 40f, 44f))
-                    .richText = false;
+                UiFactory.MakeImage(root, "Ring_" + i, center, new Vector2(bookX - 392f, 420f - i * 58f), new Vector2(34f, 12f), new Color(0.72f, 0.72f, 0.7f, 1f))
+                    .raycastTarget = false;
             }
 
-            Button back = UiFactory.MakeButton(p, "Back", "< Masaya Dön", new Vector2(0.5f, 0f), new Vector2(0f, 58f), new Vector2(360f, 80f),
-                new Color32(28, 36, 50, 250), UiFactory.Gold, 32, Back);
-            TMP_Text backLabel = back.GetComponentInChildren<TMP_Text>();
-            if (backLabel != null) backLabel.richText = false;
+            // --- Sol üst sayfa: TARAF SEÇİMİ
+            Image sidePage = Paper(root, "SidePage", center, new Vector2(bookX, 345f), new Vector2(760f, 220f), PaperColor, 0f);
+            Transform sp = sidePage.transform;
+            var top = new Vector2(0.5f, 1f);
+            UiFactory.MakeImage(sp, "Margin", new Vector2(0f, 0.5f), new Vector2(56f, 0f), new Vector2(2f, 220f), MarginRed).raycastTarget = false;
+            InkText(sp, "Title", Typewriter + "TARAF SEÇİMİ", 34, Ink, TextAnchor.MiddleLeft, top, new Vector2(30f, -40f), new Vector2(600f, 50f));
+            UiFactory.MakeImage(sp, "Underline", top, new Vector2(-140f, -66f), new Vector2(260f, 3f), RedInk).raycastTarget = false;
+            for (int i = 0; i < 2; i++)
+            {
+                int side = i;
+                Vector2 pos = new Vector2(i == 0 ? -165f : 205f, -142f);
+                Button b = UiFactory.MakeButton(sp, "Side_" + i, null, top, pos, new Vector2(320f, 96f), new Color(1f, 1f, 1f, 0f), Ink, 30, () => SelectSide(side));
+                _sideLabels[i] = InkText(b.transform, "Label", CampaignData.SideNames[i], 36, Ink, TextAnchor.MiddleCenter, center, Vector2.zero, new Vector2(300f, 80f));
+                // Seçili taraf: kırmızı mürekkeple çizilmiş çerçeve (hafif eğik, elle çizilmiş gibi)
+                Image ring = UiFactory.MakeImage(b.transform, "InkRing", center, Vector2.zero, new Vector2(300f, 84f), RedInk);
+                ring.sprite = UiFactory.Border;
+                ring.type = Image.Type.Sliced;
+                ring.fillCenter = false;
+                ring.pixelsPerUnitMultiplier = 0.45f;
+                ring.raycastTarget = false;
+                ring.rectTransform.localRotation = Quaternion.Euler(0f, 0f, i == 0 ? -2f : 2f);
+                _sideFrames[i] = ring;
+            }
 
-            _modePanel = dim.gameObject;
-            _modePanel.SetActive(false);
+            // --- Sol alt sayfa: GÖREV SEÇİMİ (8 satır)
+            const float rowStep = 56f, firstRow = -112f, rowW = 690f;
+            Image missionPage = Paper(root, "MissionPage", center, new Vector2(bookX, -95f), new Vector2(760f, 580f), PaperColor, 0f);
+            Transform mp = missionPage.transform;
+            UiFactory.MakeImage(mp, "Margin", new Vector2(0f, 0.5f), new Vector2(56f, 0f), new Vector2(2f, 580f), MarginRed).raycastTarget = false;
+            InkText(mp, "Title", Typewriter + "GÖREV SEÇİMİ", 34, Ink, TextAnchor.MiddleLeft, top, new Vector2(30f, -40f), new Vector2(600f, 50f));
+            UiFactory.MakeImage(mp, "Underline", top, new Vector2(-140f, -66f), new Vector2(260f, 3f), RedInk).raycastTarget = false;
+            for (int i = 0; i < CampaignData.MissionCount; i++)
+            {
+                int index = i;
+                float y = firstRow - i * rowStep;
+                UiFactory.MakeImage(mp, "Rule_" + i, top, new Vector2(0f, y - rowStep * 0.5f), new Vector2(760f, 2f), RuleBlue).raycastTarget = false;
+                Button row = UiFactory.MakeButton(mp, "Mission_" + i, null, top, new Vector2(20f, y), new Vector2(rowW, rowStep - 4f),
+                    new Color(1f, 1f, 1f, 0f), Ink, 28, () => SelectMission(index));
+                Transform r = row.transform;
+                Image marker = UiFactory.MakeImage(r, "Highlighter", new Vector2(0f, 0.5f), new Vector2(300f, -2f), new Vector2(590f, 40f), Highlighter);
+                marker.raycastTarget = false;
+                marker.rectTransform.localRotation = Quaternion.Euler(0f, 0f, 0.6f);
+                marker.transform.SetAsFirstSibling();
+                _missionHighlights[i] = marker;
+                // Etiket 20…540 px, durum yazısı 573…683 px: uzun adlar (Görev 7) otomatik küçülür, KİLİTLİ'ye binmez
+                _missionLabels[i] = InkText(r, "Label", "Görev " + (i + 1) + ": " + ShortName(i), 28, Ink, TextAnchor.MiddleLeft,
+                    new Vector2(0f, 0.5f), new Vector2(280f, 0f), new Vector2(520f, rowStep - 6f));
+                _missionLabels[i].enableAutoSizing = true;
+                _missionLabels[i].fontSizeMin = 20f;
+                _missionLabels[i].fontSizeMax = 28f;
+                _missionStatus[i] = InkText(r, "Status", "", 22, FadedInk, TextAnchor.MiddleRight,
+                    new Vector2(1f, 0.5f), new Vector2(-62f, 0f), new Vector2(110f, rowStep - 6f));
+                _missionChecks[i] = CheckMark(r, new Vector2(1f, 0.5f), new Vector2(-30f, 2f));
+                _missionButtons[i] = row;
+            }
+
+            // --- Sağ: GÖREV BRİFİNGİ (eskimiş daktilo kağıdı, hafif eğik)
+            Image brief = Paper(root, "BriefingPaper", center, new Vector2(425f, 35f), new Vector2(880f, 840f), AgedPaper, -1.2f);
+            Transform bp = brief.transform;
+            UiFactory.MakeBorder(bp, "Edge", new Color(0.55f, 0.45f, 0.3f, 0.6f), 0.6f);
+            Image clip = UiFactory.MakeImage(bp, "Tape_Top", top, new Vector2(0f, 6f), new Vector2(200f, 46f), Tape);
+            clip.raycastTarget = false;
+            clip.rectTransform.localRotation = Quaternion.Euler(0f, 0f, 3f);
+            InkText(bp, "Header", Typewriter + "GÖREV BRİFİNGİ", 40, RedInk, TextAnchor.MiddleLeft, top, new Vector2(-45f, -64f), new Vector2(700f, 56f));
+            Image stamp = UiFactory.MakeImage(bp, "Stamp", new Vector2(1f, 1f), new Vector2(-120f, -66f), new Vector2(170f, 58f), RedInk);
+            stamp.sprite = UiFactory.Border;
+            stamp.type = Image.Type.Sliced;
+            stamp.fillCenter = false;
+            stamp.pixelsPerUnitMultiplier = 0.4f;
+            stamp.raycastTarget = false;
+            stamp.rectTransform.localRotation = Quaternion.Euler(0f, 0f, 8f);
+            InkText(stamp.transform, "Text", "GİZLİ", 32, RedInk, TextAnchor.MiddleCenter, center, Vector2.zero, new Vector2(160f, 54f));
+            UiFactory.MakeImage(bp, "Rule_Top", top, new Vector2(0f, -104f), new Vector2(800f, 2f), new Color(0.3f, 0.25f, 0.2f, 0.6f)).raycastTarget = false;
+
+            const float textW = 790f;
+            _briefNumber = InkText(bp, "Number", "", 28, FadedInk, TextAnchor.MiddleLeft, top, new Vector2(0f, -136f), new Vector2(textW, 40f));
+            _briefTitle = InkText(bp, "Title", "", 44, Ink, TextAnchor.MiddleLeft, top, new Vector2(0f, -186f), new Vector2(textW, 60f));
+            _briefTitle.enableAutoSizing = true;
+            _briefTitle.fontSizeMin = 28f;
+            _briefTitle.fontSizeMax = 44f;
+            _briefTitle.textWrappingMode = TextWrappingModes.NoWrap;
+            _briefPlace = InkText(bp, "Place", "", 25, Ink, TextAnchor.MiddleLeft, top, new Vector2(0f, -236f), new Vector2(textW, 40f), false);
+            _briefPlace.enableAutoSizing = true;
+            _briefPlace.fontSizeMin = 18f;
+            _briefPlace.fontSizeMax = 25f;
+            UiFactory.MakeImage(bp, "Rule_Mid", top, new Vector2(0f, -266f), new Vector2(800f, 2f), new Color(0.3f, 0.25f, 0.2f, 0.6f)).raycastTarget = false;
+
+            _briefStory = InkText(bp, "Story", "", 27, Ink, TextAnchor.UpperLeft, top, new Vector2(0f, -410f), new Vector2(textW, 260f), false);
+            _briefStory.enableAutoSizing = true;
+            _briefStory.fontSizeMin = 18f;
+            _briefStory.fontSizeMax = 27f;
+            _briefStory.lineSpacing = 8f;
+            _briefStory.overflowMode = TextOverflowModes.Truncate;
+
+            InkText(bp, "GoalsHeader", Typewriter + "HEDEFLER:", 30, RedInk, TextAnchor.MiddleLeft, top, new Vector2(0f, -568f), new Vector2(textW, 44f));
+            _briefGoals = InkText(bp, "Goals", "", 26, Ink, TextAnchor.UpperLeft, top, new Vector2(0f, -676f), new Vector2(textW, 160f), false);
+            _briefGoals.enableAutoSizing = true;
+            _briefGoals.fontSizeMin = 18f;
+            _briefGoals.fontSizeMax = 26f;
+            _briefGoals.lineSpacing = 10f;
+            _briefGoals.overflowMode = TextOverflowModes.Truncate;
+            _briefStatus = InkText(bp, "Status", "", 26, BlueInk, TextAnchor.MiddleLeft, new Vector2(0.5f, 0f), new Vector2(0f, 40f), new Vector2(textW, 44f));
+
+            // --- Alt köşeler: GERİ / BAŞLA notları; üst başlık
+            InkText(root, "Heading", "HİKAYE SEFERİ", 40, UiFactory.Gold, TextAnchor.MiddleCenter, center, new Vector2(-520f, 510f), new Vector2(760f, 56f));
+            NoteButton(root, "Back", "< GERİ", center, new Vector2(-760f, -465f), new Vector2(280f, 88f), -3f, Back, out _);
+            _startButton = NoteButton(root, "Start", "BAŞLA >", center, new Vector2(740f, -465f), new Vector2(300f, 88f), 2.5f, StartCampaign, out _startLabel);
+
+            _campaignPanel = dim.gameObject;
+            _campaignPanel.SetActive(false);
+        }
+
+        /// <summary>Defter içeriğini tuvale sığdırır (yalnızca küçültür; defter açılınca bir kez).</summary>
+        private void FitCampaign()
+        {
+            var area = (RectTransform)_campaignContent.parent;
+            Rect r = area.rect;
+            if (r.width <= 0f || r.height <= 0f) return;
+            float s = Mathf.Min(1f, Mathf.Min(r.width / UiFactory.ReferenceWidth, r.height / UiFactory.ReferenceHeight));
+            _campaignContent.localScale = new Vector3(s, s, 1f);
+        }
+
+        /// <summary>Seçili taraf / görev, satır durumları ve brifing metni (yalnızca defter açılınca ya da seçim değişince).</summary>
+        private void RefreshCampaign()
+        {
+            int side = (int)CampaignData.Side;
+            for (int i = 0; i < _sideFrames.Length; i++)
+            {
+                bool on = i == side;
+                _sideFrames[i].enabled = on;
+                _sideLabels[i].color = on ? RedInk : FadedInk;
+            }
+
+            for (int i = 0; i < CampaignData.MissionCount; i++)
+            {
+                bool done = CampaignData.IsCompleted(i);
+                bool open = CampaignData.IsUnlocked(i);
+                _missionHighlights[i].enabled = i == _selectedMission;
+                _missionLabels[i].color = open ? Ink : FadedInk;
+                _missionChecks[i].SetActive(done);
+                _missionStatus[i].text = done ? string.Empty : open ? "AÇIK" : "KİLİTLİ";
+                _missionStatus[i].color = open ? BlueInk : FadedInk;
+                _missionButtons[i].interactable = open;
+            }
+
+            int m = _selectedMission;
+            bool unlocked = CampaignData.IsUnlocked(m);
+            _briefNumber.text = Typewriter + "GÖREV " + (m + 1) + "/" + CampaignData.MissionCount;
+            _briefTitle.text = Typewriter + CampaignData.MissionNames[m].ToUpper(Turkish);
+            _briefPlace.text = Typewriter + "Bölge: " + CampaignData.MissionPlaces[m] + "   Taraf: " + CampaignData.SideNames[side];
+            _briefStory.text = Typewriter + CampaignData.Briefings[m];
+            string[] goals = CampaignData.Objectives[m];
+            var sb = new System.Text.StringBuilder(Typewriter);   // yalnızca seçim değişince
+            for (int i = 0; i < goals.Length; i++)
+            {
+                if (i > 0) sb.Append('\n');
+                sb.Append(i + 1).Append(". ").Append(goals[i]);
+            }
+            _briefGoals.text = sb.ToString();
+            _briefStatus.text = Typewriter + (CampaignData.IsCompleted(m) ? "DURUM: TAMAMLANDI - tekrar oynanabilir"
+                : unlocked ? "DURUM: HAZIR - BAŞLA'ya dokun" : "DURUM: KİLİTLİ");
+            _startButton.interactable = unlocked;
+            _startLabel.color = unlocked ? Ink : FadedInk;
+        }
+
+        private static readonly System.Globalization.CultureInfo Turkish = System.Globalization.CultureInfo.GetCultureInfo("tr-TR");
+
+        /// <summary>Defter satırı için kısa ad ("Büyük Final: Göklerin Hakimi" → "Göklerin Hakimi").</summary>
+        private static string ShortName(int mission)
+        {
+            string n = CampaignData.MissionNames[mission];
+            int colon = n.IndexOf(':');
+            return colon >= 0 ? n.Substring(colon + 1).Trim() : n;
+        }
+
+        /// <summary>Gölgeli kağıt yaprağı (arkasında hafif koyu temas gölgesi).</summary>
+        private static Image Paper(Transform parent, string name, Vector2 anchor, Vector2 pos, Vector2 size, Color color, float roll)
+        {
+            Image shadow = UiFactory.MakeImage(parent, name + "_Shadow", anchor, pos + new Vector2(8f, -10f), size, new Color(0f, 0f, 0f, 0.45f));
+            shadow.raycastTarget = false;
+            shadow.rectTransform.localRotation = Quaternion.Euler(0f, 0f, roll);
+            Image img = UiFactory.MakeImage(parent, name, anchor, pos, size, color);
+            img.rectTransform.localRotation = Quaternion.Euler(0f, 0f, roll);
+            return img;
+        }
+
+        /// <summary>Mürekkep metni: zengin metin açık (daktilo &lt;mspace&gt; için), satır kaydırma kapalı.</summary>
+        private static TMP_Text InkText(Transform parent, string name, string value, int size, Color color, TextAnchor align,
+            Vector2 anchor, Vector2 pos, Vector2 rect, bool bold = true)
+        {
+            TMP_Text t = UiFactory.MakeText(parent, name, value, size, color, align, anchor, pos, rect, bold);
+            t.textWrappingMode = align == TextAnchor.UpperLeft ? TextWrappingModes.Normal : TextWrappingModes.NoWrap;
+            return t;
+        }
+
+        /// <summary>Kırmızı mürekkep onay işareti (✓ fontta olmayabilir: iki eğik çizgiden çizilir).</summary>
+        private static GameObject CheckMark(Transform parent, Vector2 anchor, Vector2 pos)
+        {
+            RectTransform c = UiFactory.MakeRect(parent, "Check", anchor, anchor, pos, new Vector2(40f, 40f));
+            Image shortStroke = UiFactory.MakeImage(c, "Short", new Vector2(0.5f, 0.5f), new Vector2(-9f, -4f), new Vector2(14f, 6f), RedInk);
+            shortStroke.rectTransform.localRotation = Quaternion.Euler(0f, 0f, -45f);
+            shortStroke.raycastTarget = false;
+            Image longStroke = UiFactory.MakeImage(c, "Long", new Vector2(0.5f, 0.5f), new Vector2(4f, 2f), new Vector2(28f, 6f), RedInk);
+            longStroke.rectTransform.localRotation = Quaternion.Euler(0f, 0f, 52f);
+            longStroke.raycastTarget = false;
+            return c.gameObject;
+        }
+
+        /// <summary>Sarı kağıt not butonu: üstünde yarı saydam bant şeridi, koyu mürekkep etiket, hafif eğik.</summary>
+        private static Button NoteButton(Transform parent, string name, string label, Vector2 anchor, Vector2 pos, Vector2 size, float roll,
+            UnityEngine.Events.UnityAction onClick, out TMP_Text text)
+        {
+            Image shadow = UiFactory.MakeImage(parent, name + "_Shadow", anchor, pos + new Vector2(6f, -8f), size, new Color(0f, 0f, 0f, 0.45f));
+            shadow.raycastTarget = false;
+            shadow.rectTransform.localRotation = Quaternion.Euler(0f, 0f, roll);
+            Button b = UiFactory.MakeButton(parent, name, null, anchor, pos, size, NoteYellow, Ink, 34, onClick);
+            b.transform.localRotation = Quaternion.Euler(0f, 0f, roll);
+            Image tape = UiFactory.MakeImage(b.transform, "Tape", new Vector2(0.5f, 1f), new Vector2(0f, 2f), new Vector2(size.x * 0.55f, 30f), Tape);
+            tape.raycastTarget = false;
+            tape.rectTransform.localRotation = Quaternion.Euler(0f, 0f, -roll * 1.5f);
+            text = InkText(b.transform, "Label", label, 36, Ink, TextAnchor.MiddleCenter, new Vector2(0.5f, 0.5f), new Vector2(0f, -4f), size);
+            text.richText = false;   // "<" bir etiket başlangıcı sayılmasın
+            // Hover / basılı: koyu kenar çerçevesi (altın çerçeve sarı kağıtta görünmez)
+            if (b.targetGraphic != null) b.targetGraphic.color = Ink;
+            return b;
         }
 
         private void BuildPaintPanel(RectTransform safe)
