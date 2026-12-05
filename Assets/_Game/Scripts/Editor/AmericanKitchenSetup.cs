@@ -14,8 +14,11 @@ namespace AirfixDogfighter.EditorTools
     /// "Airfix/10. Üst Kat Amerikan Mutfağını Kur" (savaş sahnesi; tekrar çalıştırılabilir):
     ///  • AmericanKitchen.fbx (Blender, 1 birim = 1 m; 4.6 × 3.2 m, tavan 3.28 m) materyalleri URP Lit'e çevrilir
     ///    (Assets/_Game/Materials/Kitchen). Model Blender'da Unity eksenlerinde kuruldu: güney (−z) ve batı (−x) kenarı arka L tezgah.
-    ///  • "Airfix_AmericanKitchen" kökü her çalıştırmada silinip yeniden kurulur: ×10 ölçekle x −21…+25, z −17…+15 bölgesine,
-    ///    üst kat zeminine (y ≈ 34.95) tam oturur. Konak duvarları, banyo, halı ve diğer kökler değiştirilmez.
+    ///  • "Airfix_AmericanKitchen" kökü her çalıştırmada silinip yeniden kurulur: ×10 ölçekle, Y çevresinde 90° döndürülerek üst kat
+    ///    güney salonunun penceresiz batı ahşap duvarına (x ≈ −43.72) sırtı sıfır yaslanır (x −43.7…−11.7, z −25.5…+20.5); ada ve
+    ///    tabureler doğuya, şömine ve kırmızı perdeli pencere tarafına bakar. Zemin platformu üst kat zeminine (y ≈ 34.95) tam oturur.
+    ///  • Yalnızca mutfak parçalarının hacmiyle fiilen kesişen dekor eşyaları (saat, dolap, köşe masası ve üstündekiler, saksılar)
+    ///    devre dışı bırakılır (SetActive false, silinmez). Duvar, zemin, tavan, perde, pencere, merdiven ve oyun birimlerine dokunulmaz.
     ///  • Tezgah, ada, kuzine, davlumbaz, dolap ve taburelerin her birine katı BoxCollider; cam kapaklara collider yok.
     ///  • Ada ve tezgahlardaki porselen tabak/kase/kupalar editörde yerleştirilmiş BreakableProp olur (kırılınca ödül fırlar).
     ///  • Düşman devriye hacimleri: hava üssü filosu yeni FleetPatrol değerlerine (güney sınırı z = +22) çekilir; mutfak
@@ -27,9 +30,18 @@ namespace AirfixDogfighter.EditorTools
         private const string KitchenMaterialFolder = "Assets/_Game/Materials/Kitchen";
         private const string KitchenRootName = "Airfix_AmericanKitchen";
         private const float KitchenScale = 10f;   // Blender metre → Unity (10 birim = 1 m)
-        private static readonly Vector3 KitchenCenter = new Vector3(2f, 0f, -1f);   // x −21…+25, z −17…+15
-        private static readonly Vector3 KitchenSize = new Vector3(46f, 32.8f, 32f);
-        private const float KitchenAirMargin = 7f;   // devriye kutusu mutfaktan en az bu kadar uzak (güney sınırı z = 15 + 7 = 22)
+        // Model: arka L tezgah yerel −z (sırt) ve −x (yan kol); Y 90° → sırt dünya −x (batı duvarı), yan kol +z (merdiven tarafı),
+        // ada/tabureler +x (şömine), açık uç −z (kırmızı perdeli pencere).
+        private const float KitchenYaw = 90f;
+        private const float KitchenCenterZ = -2.5f;        // z −25.5…+20.5: perde eteği (z −25.4, y ≥ 36.5) ve merdiven başı (z ≥ 25) açık
+        private const float KitchenWallProbeX = -30f;      // batı duvarını bu noktadan batıya ışınla bul
+        private const float KitchenWallFaceFallback = -43.72f;
+        private const float KitchenAirMargin = 7f;         // devriye kutusu mutfaktan en az bu kadar uzak
+        private const float OverlapTolerance = 0.02f;      // mutfak parçasına bu kadar dokunan (duvar yüzü gibi) çakışma sayılmaz
+        private static readonly string[] StructuralKeywords =
+        {
+            "wall", "floor", "ceiling", "curtain", "window", "holder", "door", "stair", "banister", "roof", "carpet", "rug", "mantel"
+        };
 
         private static readonly string[] KitchenDishPrefixes = { "Kitchen_Plate", "Kitchen_Bowl", "Kitchen_Mug" };
         private const string KitchenGlassName = "Kitchen_Glass";
@@ -75,8 +87,9 @@ namespace AirfixDogfighter.EditorTools
             Undo.IncrementCurrentGroup();
             Undo.SetCurrentGroupName("Airfix Amerikan Mutfak");
             int undoGroup = Undo.GetCurrentGroup();
-            report.Append("\n  Sahne: ").Append(BuildKitchen(scene));
-            report.Append("\n  Devriye: ").Append(ClampPatrolVolumesAwayFromKitchen());
+            report.Append("\n  Sahne: ").Append(BuildKitchen(scene, out Bounds kitchenBounds, out string cleared));
+            report.Append("\n  Devre dışı (mutfakla çakışan): ").Append(cleared);
+            report.Append("\n  Devriye: ").Append(ClampPatrolVolumesAwayFromKitchen(kitchenBounds));
             Undo.CollapseUndoOperations(undoGroup);
 
             EditorSceneManager.MarkSceneDirty(scene);
@@ -102,8 +115,10 @@ namespace AirfixDogfighter.EditorTools
             return true;
         }
 
-        private static string BuildKitchen(Scene scene)
+        private static string BuildKitchen(Scene scene, out Bounds final, out string cleared)
         {
+            final = default;
+            cleared = "-";
             foreach (GameObject root in scene.GetRootGameObjects())
             {
                 if (root.name == KitchenRootName) Undo.DestroyObjectImmediate(root);
@@ -112,16 +127,27 @@ namespace AirfixDogfighter.EditorTools
             var model = AssetDatabase.LoadAssetAtPath<GameObject>(KitchenFbx);
             if (model == null) return KitchenFbx + " yüklenemedi";
 
-            // Üst kat zemini: mutfak merkezinin altı (konak zemini; halı/eşya değil)
+            // Penceresiz batı ahşap duvarının iç yüzü (yalnızca "Wall" vuruşları; önündeki dekor sayılmaz)
             Physics.SyncTransforms();
+            float wallX = KitchenWallFaceFallback;
+            bool wallFound = false;
+            foreach (RaycastHit h in Physics.RaycastAll(new Vector3(KitchenWallProbeX, UpperFloorSurfaceY + 13f, KitchenCenterZ), Vector3.left, 30f, ~0, QueryTriggerInteraction.Ignore))
+            {
+                if (!h.collider.name.StartsWith("Wall")) continue;
+                if (!wallFound || h.point.x > wallX) { wallX = h.point.x; wallFound = true; }
+            }
+
+            // Üst kat zemini (yalnızca "Floor" vuruşu; halı/eşya değil)
             float floorY = UpperFloorSurfaceY;
-            if (Physics.Raycast(new Vector3(KitchenCenter.x, UpperFloorSurfaceY + 5f, KitchenCenter.z), Vector3.down, out RaycastHit hit, 10f, ~0, QueryTriggerInteraction.Ignore))
-                floorY = hit.point.y;
+            foreach (RaycastHit h in Physics.RaycastAll(new Vector3(wallX + 16f, UpperFloorSurfaceY + 5f, KitchenCenterZ), Vector3.down, 10f, ~0, QueryTriggerInteraction.Ignore))
+            {
+                if (h.collider.name.StartsWith("Floor")) { floorY = h.point.y; break; }
+            }
 
             var rootGo = new GameObject(KitchenRootName);
             Undo.RegisterCreatedObjectUndo(rootGo, "Kitchen Root");
             SceneManager.MoveGameObjectToScene(rootGo, scene);
-            rootGo.transform.position = new Vector3(KitchenCenter.x, floorY, KitchenCenter.z);
+            rootGo.transform.SetPositionAndRotation(new Vector3(wallX + 16f, floorY, KitchenCenterZ), Quaternion.Euler(0f, KitchenYaw, 0f));
 
             var instance = (GameObject)PrefabUtility.InstantiatePrefab(model, scene);
             instance.name = "AmericanKitchen";
@@ -131,11 +157,14 @@ namespace AirfixDogfighter.EditorTools
             t.localRotation = Quaternion.identity;
             t.localScale = Vector3.one * KitchenScale;
 
-            // Model tabanı (zemin platformunun alt yüzü) zemine tam sıfır otursun
+            // Sırt (arka paneller + dolap arkaları) duvar yüzüne sıfır, platform tabanı zemine sıfır, merkez KitchenCenterZ
             Physics.SyncTransforms();
             if (TryGetRendererBounds(t, out Bounds raw))
-                t.position += new Vector3(KitchenCenter.x - raw.center.x, floorY - raw.min.y, KitchenCenter.z - raw.center.z);
-            TryGetRendererBounds(t, out Bounds final);
+                t.position += new Vector3(wallX - raw.min.x, floorY - raw.min.y, KitchenCenterZ - raw.center.z);
+            Physics.SyncTransforms();
+            TryGetRendererBounds(t, out final);
+
+            cleared = DisableDecorOverlappingKitchen(scene, rootGo.transform);
 
             int colliders = 0, dishes = 0;
             foreach (MeshRenderer r in instance.GetComponentsInChildren<MeshRenderer>(true))
@@ -158,7 +187,7 @@ namespace AirfixDogfighter.EditorTools
                 }
                 if (go.name == KitchenRangeName)
                 {
-                    colliders += AddRangeColliders(go, r.bounds, floorY);
+                    colliders += AddRangeColliders(go, r.bounds, floorY, rootGo.transform.rotation * Vector3.back);
                     continue;
                 }
                 var box = go.AddComponent<BoxCollider>();   // yerel mesh sınırlarına oturur
@@ -167,7 +196,7 @@ namespace AirfixDogfighter.EditorTools
             }
 
             Vector3 size = final.size;
-            return "x " + final.min.x.ToString("0.0") + "…" + final.max.x.ToString("0.0") + ", z " + final.min.z.ToString("0.0") + "…" + final.max.z.ToString("0.0") +
+            return "duvar yüzü x " + wallX.ToString("0.00") + (wallFound ? "" : " (varsayılan)") + "; x " + final.min.x.ToString("0.0") + "…" + final.max.x.ToString("0.0") + ", z " + final.min.z.ToString("0.0") + "…" + final.max.z.ToString("0.0") +
                    ", y " + final.min.y.ToString("0.00") + "…" + final.max.y.ToString("0.00") + " (" + size.x.ToString("0.0") + " × " + size.z.ToString("0.0") +
                    " × " + size.y.ToString("0.0") + "), " + colliders + " BoxCollider, " + dishes + " kırılabilir porselen";
         }
@@ -176,13 +205,24 @@ namespace AirfixDogfighter.EditorTools
         /// Kuzine: tek sınır kutusu arka ısıtma rafının yüksekliğinde tüm ocak üstünü kapatırdı (görünmez duvar). İki katı kutu:
         /// gövde + ocak gözleri (zeminden ocak üstüne) ve arka kalkan/ısıtma rafı (arka 0.2 m şerit). Dünya kutuları yerel eksene çevrilir.
         /// </summary>
-        private static int AddRangeColliders(GameObject go, Bounds world, float floorY)
+        private static int AddRangeColliders(GameObject go, Bounds world, float floorY, Vector3 backDir)
         {
             float cooktopTop = floorY + RangeCooktopHeight * KitchenScale;
             var body = new Bounds();
             body.SetMinMax(world.min, new Vector3(world.max.x, Mathf.Min(cooktopTop, world.max.y), world.max.z));
+            // Arka şerit: mutfağın sırt yönündeki (dünya ekseninde) kenardan RangeShieldDepth kadar
+            float d = RangeShieldDepth * KitchenScale;
+            Vector3 sMin = world.min, sMax = world.max;
+            if (Mathf.Abs(backDir.x) > Mathf.Abs(backDir.z))
+            {
+                if (backDir.x < 0f) sMax.x = sMin.x + d; else sMin.x = sMax.x - d;
+            }
+            else
+            {
+                if (backDir.z < 0f) sMax.z = sMin.z + d; else sMin.z = sMax.z - d;
+            }
             var shield = new Bounds();
-            shield.SetMinMax(world.min, new Vector3(world.max.x, world.max.y, world.min.z + RangeShieldDepth * KitchenScale));
+            shield.SetMinMax(sMin, sMax);
             AddWorldBox(go.transform, body);
             AddWorldBox(go.transform, shield);
             return 2;
@@ -195,6 +235,95 @@ namespace AirfixDogfighter.EditorTools
             box.center = t.InverseTransformPoint(world.center);
             Vector3 s = t.InverseTransformVector(world.size);
             box.size = new Vector3(Mathf.Abs(s.x), Mathf.Abs(s.y), Mathf.Abs(s.z));
+        }
+
+        /// <summary>
+        /// Yalnızca mutfak parçalarının (her parçanın kendi sınır kutusu, toplam dış kutu değil) hacmiyle fiilen kesişen dekor
+        /// eşyalarını devre dışı bırakır; bunların üstünde duran küçük eşyalar (masadaki mum/kase) havada kalmasın diye onlar da.
+        /// Devre dışı bırakılan: sahne kökünün doğrudan çocuğu (ör. VictorianMansion_Root/Clock). Kökler, yapısal parçalar
+        /// (duvar, zemin, tavan, perde, pencere, merdiven, şömine…) ve oyun birimleri asla kapatılmaz.
+        /// </summary>
+        private static string DisableDecorOverlappingKitchen(Scene scene, Transform kitchen)
+        {
+            var parts = new List<Bounds>();
+            foreach (Renderer r in kitchen.GetComponentsInChildren<Renderer>(false))
+            {
+                Bounds b = r.bounds;
+                b.Expand(-2f * OverlapTolerance);
+                parts.Add(b);
+            }
+
+            var disabled = new List<GameObject>();
+            var disabledBounds = new List<Bounds>();
+            var names = new List<string>();
+            for (int pass = 0; pass < 2; pass++)
+            {
+                foreach (GameObject root in scene.GetRootGameObjects())
+                {
+                    if (root.transform == kitchen || !root.activeInHierarchy) continue;
+                    foreach (Renderer r in root.GetComponentsInChildren<Renderer>(false))
+                    {
+                        if (!r.enabled || r is ParticleSystemRenderer) continue;
+                        Transform prop = TopLevelChild(r.transform, root.transform);
+                        if (prop == null || !prop.gameObject.activeSelf || disabled.Contains(prop.gameObject)) continue;
+                        if (IsStructuralOrGameplay(r.transform, prop)) continue;
+
+                        Bounds rb = r.bounds;
+                        bool hit = pass == 0 ? IntersectsAny(rb, parts) : RestsOnAny(rb, disabledBounds);
+                        if (!hit) continue;
+
+                        Undo.RecordObject(prop.gameObject, "Kitchen Clear Decor");
+                        prop.gameObject.SetActive(false);
+                        disabled.Add(prop.gameObject);
+                        disabledBounds.Add(rb);
+                        names.Add(root.name + "/" + prop.name);
+                    }
+                }
+            }
+            return names.Count == 0 ? "yok" : names.Count + " eşya: " + string.Join(", ", names);
+        }
+
+        private static Transform TopLevelChild(Transform t, Transform root)
+        {
+            if (t == root) return null;
+            while (t.parent != null && t.parent != root) t = t.parent;
+            return t.parent == root ? t : null;
+        }
+
+        private static bool IsStructuralOrGameplay(Transform renderer, Transform prop)
+        {
+            for (Transform p = renderer; p != null; p = p.parent)
+            {
+                string n = p.name.ToLowerInvariant();
+                for (int k = 0; k < StructuralKeywords.Length; k++)
+                {
+                    if (n.Contains(StructuralKeywords[k])) return true;
+                }
+                if (p == prop) break;
+            }
+            return prop.GetComponentInChildren<Rigidbody>(true) != null || prop.GetComponentInChildren<EnemyFighterAI>(true) != null ||
+                   prop.GetComponentInChildren<ToyTankAI>(true) != null || prop.GetComponentInChildren<WaypointRoute>(true) != null;
+        }
+
+        private static bool IntersectsAny(Bounds b, List<Bounds> parts)
+        {
+            for (int i = 0; i < parts.Count; i++)
+            {
+                if (parts[i].Intersects(b)) return true;
+            }
+            return false;
+        }
+
+        /// <summary>b, devre dışı bırakılan bir eşyanın üst yüzünde duruyor mu (ayak izi içinde, tabanı üst yüze yakın)?</summary>
+        private static bool RestsOnAny(Bounds b, List<Bounds> supports)
+        {
+            for (int i = 0; i < supports.Count; i++)
+            {
+                Bounds s = supports[i];
+                bool inside = b.center.x > s.min.x && b.center.x < s.max.x && b.center.z > s.min.z && b.center.z < s.max.z;
+                if (inside && b.min.y > s.min.y + 0.5f && Mathf.Abs(b.min.y - s.max.y) < 1f) return true;
+            }
+            return false;
         }
 
         private static bool IsKitchenDish(string name)
@@ -210,9 +339,9 @@ namespace AirfixDogfighter.EditorTools
         /// Hava üssü filosunu yeni FleetPatrol hacmine çeker; mutfağa (+ KitchenAirMargin) taşan diğer düşman uçaklarının devriye
         /// kutusunu dört yatay yönden en az hacim kaybettirenle kırpar (ör. M4_Boss: güney sınırı z = +22).
         /// </summary>
-        private static string ClampPatrolVolumesAwayFromKitchen()
+        private static string ClampPatrolVolumesAwayFromKitchen(Bounds keepOut)
         {
-            var keepOut = new Bounds(new Vector3(KitchenCenter.x, UpperFloorSurfaceY + KitchenSize.y * 0.5f, KitchenCenter.z), KitchenSize);
+            if (keepOut.size.sqrMagnitude < 1f) return "mutfak sınırı yok — atlandı";
             Vector3 kMin = keepOut.min - new Vector3(KitchenAirMargin, 0f, KitchenAirMargin);
             Vector3 kMax = keepOut.max + new Vector3(KitchenAirMargin, 0f, KitchenAirMargin);
             var changed = new List<string>();

@@ -40,7 +40,7 @@ namespace AirfixDogfighter.EditorTools
         // tam açık. Güney bölgesi uygun değil: güneydoğu odasında dış duvar açıklığı var (uçak konaktan çıkabiliyordu).
         private static readonly Vector3 AirbaseGuess = new Vector3(-12f, UpperFloorSurfaceY, 110f);
         // Filo devriye alanı: konağın ana gövdesi (doğu duvarı x ≈ 44.7 ve güneydoğu açıklığından uzak).
-        // Güney sınırı z = +22: üst kattaki Amerikan mutfak (x −21…+25, z −17…+15) devriye hacminin dışında kalır,
+        // Güney sınırı z = +22: üst kattaki Amerikan mutfak (batı duvarında, x −43.7…−11.7, z −25.5…+20.5) devriye hacminin dışında kalır,
         // düşman uçaklar dolaplara/davlumbaza çarpmaz. Kuzey sınırı z = 170 (eskisiyle aynı). Güneybatı açıklığı kapatılmaz.
         private static readonly Vector3 FleetPatrolCenter = new Vector3(-5f, 50f, 96f);
         private static readonly Vector3 FleetPatrolExtents = new Vector3(36f, 11f, 74f);
