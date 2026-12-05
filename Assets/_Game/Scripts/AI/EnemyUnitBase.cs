@@ -63,6 +63,14 @@ namespace AirfixDogfighter.AI
         private static readonly int[] _slotPrevOwner = new int[SlotCapacity];
         private static readonly float[] _slotRestEnd = new float[SlotCapacity];
 
+        private static int _nextShooterId;
+
+        /// <summary>Atış sırası için benzersiz, sıfırdan farklı birim kimliği (Awake'te bir kez alınır).</summary>
+        public static int NextShooterId()
+        {
+            return ++_nextShooterId;
+        }
+
         /// <summary>Aynı anda oyuncuya ateş edebilen en fazla düşman birimi sayısı (uçak + yer birimi toplamı; 1..8).</summary>
         public static int MaxShooters { get; set; } = DefaultMaxShooters;
 
@@ -199,7 +207,7 @@ namespace AirfixDogfighter.AI
         protected virtual void Awake()
         {
             CachedTransform = transform;
-            _slotId = GetInstanceID();
+            _slotId = EnemyRules.NextShooterId();
             _spawnPosition = CachedTransform.position;
             _spawnRotation = CachedTransform.rotation;
 

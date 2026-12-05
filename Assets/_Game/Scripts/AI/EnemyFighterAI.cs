@@ -1378,7 +1378,7 @@ namespace AirfixDogfighter.AI
             if (distance > _fireRange || distance < 0.5f) return;
 
             // Aynı anda en fazla 2-3 düşman ateş eder: sıra başkasındaysa uçak saldırı manevrasına devam eder, ateş etmez
-            if (_slotId == 0) _slotId = GetInstanceID();
+            if (_slotId == 0) _slotId = EnemyRules.NextShooterId();
             if (!EnemyRules.TryAcquireFireSlot(_slotId))
             {
                 _burstActive = false;
