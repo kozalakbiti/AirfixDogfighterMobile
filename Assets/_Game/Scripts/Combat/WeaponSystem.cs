@@ -1,4 +1,5 @@
 using System;
+using AirfixDogfighter.AI;
 using AirfixDogfighter.Flight;
 using UnityEngine;
 using UnityEngine.EventSystems;
@@ -114,15 +115,18 @@ namespace AirfixDogfighter.Combat
         [SerializeField] private float _tracerWidth = 0.12f;
         [SerializeField] private Material _tracerMaterial;
 
-        // Alan adları bilerek yeni (eski _aimAssistAngle = 7 / _aimAssistRange sahnede kayıtlıydı): güçlendirilmiş değerler geçerli olur.
-        [Header("Mobil Soft Auto-Aim (güçlendirilmiş)")]
-        [Tooltip("Nişangah ekseninden bu açı içindeki hedeflere (uçak, tank, asker, uçaksavar, gemi, yapı) kilitlenilir.")]
-        [SerializeField, Range(0f, 20f)] private float _assistConeAngle = 12f;
-        [SerializeField] private float _assistRange = 150f;
+        // Alan adları bilerek yeni (eski _assistConeAngle = 12 / _assistRange = 150 / _bulletMagnetism = 75 sahnede kayıtlıydı):
+        // sadeleştirilmiş değerler geçerli olur.
+        [Header("Tetikte Kilit (yalnızca ATEŞ / ROKET basılıyken)")]
+        [Tooltip("Tetik basılıyken nişangah ekseninden bu açı içindeki en yakın hedefe kilitlenilir (uçak, tank, uçaksavar, gemi öncelikli).")]
+        [SerializeField, Range(0f, 20f)] private float _lockConeAngle = 6f;
+        [SerializeField] private float _lockRange = 110f;
+        [Tooltip("Kilit korunurken koni bu oranla genişler (kenarda titreşmesin).")]
+        [SerializeField, Range(1f, 2f)] private float _lockKeepFactor = 1.25f;
         [Tooltip("Ateşte namlu yönü kilitli hedefe doğru koni açısının bu oranı kadar bükülür (0–1).")]
         [SerializeField, Range(0f, 1f)] private float _assistBendStrength = 0.9f;
         [Tooltip("Soft Bullet Magnetism: mermi uçarken kilitli hedefe en fazla bu hızla (derece/sn) yumuşakça döner.")]
-        [SerializeField] private float _bulletMagnetism = 75f;
+        [SerializeField] private float _bulletMagnetTurnRate = 35f;
         [Tooltip("Mermi çarpışma yarıçapı (SphereCast): hedefe çok yakın geçen atışlar da isabet sayılır.")]
         [SerializeField] private float _bulletHitRadius = 0.45f;
         [Tooltip("Roket çarpışma yarıçapı (SphereCast).")]
@@ -136,7 +140,6 @@ namespace AirfixDogfighter.Combat
         [SerializeField] private float _rocketBlastRadius = 7f;
         [Tooltip("Kilitlenen hedefe güdüm dönüş hızı (derece/sn).")]
         [SerializeField] private float _rocketTurnRate = 70f;
-        [SerializeField, Range(0f, 30f)] private float _rocketLockAngle = 15f;
         [SerializeField] private int _rocketPoolSize = 4;
         [SerializeField] private Material _rocketBodyMaterial;
         [SerializeField] private Material _rocketTrailMaterial;
@@ -194,8 +197,10 @@ namespace AirfixDogfighter.Combat
 
         private bool _mobileFire;
         private bool _mobileRocketRequested;
+        private bool _mobileRocketHeld;
         private bool _mouseFireLatched;
         private bool _fireHeld;
+        private bool _rocketHeld;
         private bool _rocketRequested;
 
         private float _fireTimer;
@@ -243,7 +248,7 @@ namespace AirfixDogfighter.Combat
             _rocketCooldownTimer = 0f;
         }
 
-        /// <summary>Auto-aim'in o an yöneldiği hedef (balon, kule, uçak, tank, asker) — yoksa null.</summary>
+        /// <summary>Tetik (ATEŞ / ROKET) basılıyken kilitlenilen tek hedef — tetik bırakılınca veya hedef yokken null.</summary>
         public ITargetable AimTarget { get; private set; }
         public bool HasAimTarget => AimTarget != null;
         public bool IsFiring => _fireHeld;
@@ -310,6 +315,12 @@ namespace AirfixDogfighter.Combat
             _mobileRocketRequested = true;
         }
 
+        /// <summary>Mobil ROKET butonu basılı mı (kilit yalnızca basılıyken tutulur).</summary>
+        public void SetMobileRocketHeld(bool held)
+        {
+            _mobileRocketHeld = held;
+        }
+
         // ---------------------------------------------------------------- Döngü
 
         private void Update()
@@ -318,7 +329,8 @@ namespace AirfixDogfighter.Combat
             bool canFire = _aircraft == null || !_aircraft.IsDestroyed;
 
             ReadInput();
-            AimTarget = FindTarget(_transform.position, _transform.forward, _assistConeAngle, _assistRange);
+            // Kilit yalnızca tetik basılıyken: bırakıldığı karede düşer, ekran temiz kalır
+            AimTarget = (_fireHeld || _rocketHeld || _rocketRequested) && canFire ? UpdateLock() : null;
 
             if (_rocketCooldownTimer > 0f) _rocketCooldownTimer -= dt;
             if (_superGunTimer > 0f) _superGunTimer -= dt;
@@ -363,6 +375,7 @@ namespace AirfixDogfighter.Combat
         {
             bool fire = _mobileFire;
             bool rocket = _mobileRocketRequested;
+            bool rocketHeld = _mobileRocketHeld;
             _mobileRocketRequested = false;
 
 #if ENABLE_INPUT_SYSTEM
@@ -371,6 +384,7 @@ namespace AirfixDogfighter.Combat
             {
                 fire |= kb.fKey.isPressed || kb.leftCtrlKey.isPressed;
                 rocket |= kb.rKey.wasPressedThisFrame;
+                rocketHeld |= kb.rKey.isPressed;
             }
 
             Mouse mouse = Mouse.current;
@@ -382,6 +396,7 @@ namespace AirfixDogfighter.Combat
                 fire |= _mouseFireLatched;
 
                 if (mouse.rightButton.wasPressedThisFrame && !IsPointerOverUI()) rocket = true;
+                rocketHeld |= mouse.rightButton.isPressed && !IsPointerOverUI();
             }
 
             Gamepad pad = Gamepad.current;
@@ -389,10 +404,12 @@ namespace AirfixDogfighter.Combat
             {
                 fire |= pad.rightShoulder.isPressed;
                 rocket |= pad.leftShoulder.wasPressedThisFrame;
+                rocketHeld |= pad.leftShoulder.isPressed;
             }
 #endif
 
             _fireHeld = fire;
+            _rocketHeld = rocketHeld;
             _rocketRequested |= rocket;
         }
 
@@ -445,7 +462,7 @@ namespace AirfixDogfighter.Combat
                 Vector3 toTarget = GetLeadPoint(AimTarget, origin, _bulletSpeed) - origin;
                 if (toTarget.sqrMagnitude > 0.01f)
                 {
-                    direction = Vector3.RotateTowards(direction, toTarget.normalized, _assistConeAngle * _assistBendStrength * Mathf.Deg2Rad, 0f);
+                    direction = Vector3.RotateTowards(direction, toTarget.normalized, _lockConeAngle * _assistBendStrength * Mathf.Deg2Rad, 0f);
                 }
             }
 
@@ -485,7 +502,7 @@ namespace AirfixDogfighter.Combat
                         float speed = bullet.Velocity.magnitude;
                         if (speed > 0.01f && Vector3.Dot(toTarget, bullet.Velocity) > 0f)
                         {
-                            Vector3 dir = Vector3.RotateTowards(bullet.Velocity / speed, toTarget.normalized, _bulletMagnetism * Mathf.Deg2Rad * dt, 0f);
+                            Vector3 dir = Vector3.RotateTowards(bullet.Velocity / speed, toTarget.normalized, _bulletMagnetTurnRate * Mathf.Deg2Rad * dt, 0f);
                             bullet.Velocity = dir * speed;
                         }
                         else bullet.Target = null;   // hedefi geçti: düz devam
@@ -565,7 +582,7 @@ namespace AirfixDogfighter.Combat
             rocket.Position = origin;
             rocket.Direction = direction;
             rocket.Life = _rocketLifetime;
-            rocket.Target = FindTarget(origin, direction, Mathf.Max(_rocketLockAngle, _assistConeAngle), _assistRange * 1.5f);
+            rocket.Target = AimTarget;   // roket tuşuna basıldığı andaki kilit (dar koni); kilit yoksa düz uçar
 
             rocket.Visual.SetPositionAndRotation(origin, Quaternion.LookRotation(direction));
             rocket.Visual.gameObject.SetActive(true);
@@ -721,13 +738,41 @@ namespace AirfixDogfighter.Combat
         }
 
         /// <summary>Tüm hedef türleri (TargetRegistry) arasında nişan konisine en yakın olanı bulur.</summary>
-        private static ITargetable FindTarget(Vector3 origin, Vector3 forward, float maxAngle, float range)
+        /// <summary>
+        /// Tetik basılıyken çağrılır: mevcut kilit hâlâ geçerli ve (biraz genişletilmiş) koni + menzil içindeyse korunur,
+        /// değilse yeniden aranır. Tek hedef; allocation yok.
+        /// </summary>
+        private ITargetable UpdateLock()
+        {
+            Vector3 origin = _transform.position, forward = _transform.forward;
+            ITargetable current = AimTarget;
+            if (current != null && TargetRegistry.IsValid(current) &&
+                InCone(current, origin, forward, _lockConeAngle * _lockKeepFactor, _lockRange))
+            {
+                return current;
+            }
+            return FindLockTarget(origin, forward, _lockConeAngle, _lockRange);
+        }
+
+        private static bool InCone(ITargetable target, Vector3 origin, Vector3 forward, float maxAngle, float range)
+        {
+            Vector3 toTarget = target.AimPoint - origin;
+            float distanceSqr = toTarget.sqrMagnitude;
+            return distanceSqr <= range * range && distanceSqr >= 0.01f && Vector3.Angle(forward, toTarget) <= maxAngle;
+        }
+
+        /// <summary>
+        /// Dar koni içindeki EN YAKIN hedef. Öncelik: düşman uçağı ve araçlar (tank, uçaksavar, gemi — ToyTankAI); bunlardan biri
+        /// konideyse asker / yapı / kapı anahtarı seçilmez.
+        /// </summary>
+        private static ITargetable FindLockTarget(Vector3 origin, Vector3 forward, float maxAngle, float range)
         {
             if (maxAngle <= 0f) return null;
 
             var targets = TargetRegistry.Targets;
             ITargetable best = null;
-            float bestAngle = maxAngle;
+            bool bestPriority = false;
+            float bestDistanceSqr = float.MaxValue;
             float rangeSqr = range * range;
 
             for (int i = 0; i < targets.Count; i++)
@@ -737,13 +782,15 @@ namespace AirfixDogfighter.Combat
                 Vector3 toTarget = target.AimPoint - origin;
                 float distanceSqr = toTarget.sqrMagnitude;
                 if (distanceSqr > rangeSqr || distanceSqr < 0.01f) continue;
+                if (Vector3.Angle(forward, toTarget) > maxAngle) continue;
 
-                float angle = Vector3.Angle(forward, toTarget);
-                if (angle < bestAngle)
-                {
-                    bestAngle = angle;
-                    best = target;
-                }
+                bool priority = target is EnemyFighterAI || target is ToyTankAI;
+                if (bestPriority && !priority) continue;
+                if (priority == bestPriority && distanceSqr >= bestDistanceSqr) continue;
+
+                best = target;
+                bestPriority = priority;
+                bestDistanceSqr = distanceSqr;
             }
 
             return best;

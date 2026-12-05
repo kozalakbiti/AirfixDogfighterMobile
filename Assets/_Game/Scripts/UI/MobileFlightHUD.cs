@@ -540,6 +540,7 @@ namespace AirfixDogfighter.UI
             // Roket: basıldığı ilk karede tek atış isteği.
             bool rocketPressed = _rocketButton.IsPressed;
             if (rocketPressed && !_lastRocketPressed) _weapon.RequestRocket();
+            _weapon.SetMobileRocketHeld(rocketPressed);   // kilit yalnızca ATEŞ / ROKET basılıyken
             _lastRocketPressed = rocketPressed;
 
             // Cooldown göstergesi (Image yalnızca değer değişince yeniden çizilir).

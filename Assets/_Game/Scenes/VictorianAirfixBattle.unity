@@ -155344,10 +155344,11 @@ MonoBehaviour:
   _tracerLength: 2.2
   _tracerWidth: 0.12
   _tracerMaterial: {fileID: 2100000, guid: 8de8cb3e844ed2c49a182d32df881c28, type: 2}
-  _assistConeAngle: 12
-  _assistRange: 150
+  _lockConeAngle: 6
+  _lockRange: 110
+  _lockKeepFactor: 1.25
   _assistBendStrength: 0.9
-  _bulletMagnetism: 75
+  _bulletMagnetTurnRate: 35
   _bulletHitRadius: 0.45
   _rocketHitRadius: 0.8
   _rocketCooldown: 4
@@ -155356,7 +155357,6 @@ MonoBehaviour:
   _rocketDamage: 60
   _rocketBlastRadius: 7
   _rocketTurnRate: 70
-  _rocketLockAngle: 15
   _rocketPoolSize: 4
   _rocketBodyMaterial: {fileID: 2100000, guid: b366d182381470b41b432b63d7ec47e1, type: 2}
   _rocketTrailMaterial: {fileID: 2100000, guid: 64aecb39f6c53a1419f8645700e7ed3e, type: 2}
