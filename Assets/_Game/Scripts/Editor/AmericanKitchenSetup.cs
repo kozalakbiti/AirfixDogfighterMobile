@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.Text;
 using AirfixDogfighter.AI;
 using AirfixDogfighter.Combat;
+using AirfixDogfighter.Flight;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -13,39 +14,56 @@ namespace AirfixDogfighter.EditorTools
     /// <summary>
     /// "Airfix/10. Üst Kat Amerikan Mutfağını Kur" (savaş sahnesi; tekrar çalıştırılabilir):
     ///  • AmericanKitchen.fbx (Blender, 1 birim = 1 m; 4.6 × 3.2 m, tavan 3.28 m) materyalleri URP Lit'e çevrilir
-    ///    (Assets/_Game/Materials/Kitchen). Model Blender'da Unity eksenlerinde kuruldu: güney (−z) ve batı (−x) kenarı arka L tezgah.
-    ///  • "Airfix_AmericanKitchen" kökü her çalıştırmada silinip yeniden kurulur: ×10 ölçekle, Y çevresinde 90° döndürülerek üst kat
-    ///    güney salonunun penceresiz batı ahşap duvarına (x ≈ −43.72) sırtı sıfır yaslanır (x −43.7…−11.7, z −25.5…+20.5); ada ve
-    ///    tabureler doğuya, şömine ve kırmızı perdeli pencere tarafına bakar. Zemin platformu üst kat zeminine (y ≈ 34.95) tam oturur.
-    ///  • Yalnızca mutfak parçalarının hacmiyle fiilen kesişen dekor eşyaları (saat, dolap, köşe masası ve üstündekiler, saksılar)
-    ///    devre dışı bırakılır (SetActive false, silinmez). Duvar, zemin, tavan, perde, pencere, merdiven ve oyun birimlerine dokunulmaz.
-    ///  • Tezgah, ada, kuzine, davlumbaz, dolap ve taburelerin her birine katı BoxCollider; cam kapaklara collider yok.
+    ///    (Assets/_Game/Materials/Kitchen). Model Blender'da Unity eksenlerinde kuruldu: yerel −z kenarı arka tezgah sırtı, yerel −x
+    ///    kenarı L'nin yan kolu; zemin platformu dolap/ada hizasında biter, sırtta duvar sütunu kaidesi için 6 cm oyuk vardır.
+    ///  • "Airfix_AmericanKitchen" kökü her çalıştırmada silinip yeniden kurulur: ×10 ölçekle Y çevresinde −90° döndürülüp üst kat
+    ///    güney salonunun güneydoğu köşesine oturur: arka tezgah sırtı penceresiz doğu ahşap duvarına (x ≈ 44.71), yan kol tablolu/
+    ///    aplikli penceresiz güney duvar parçasına (z ≈ −28.33) sıfır yaslanır (ikisi de ışınla ölçülür). Ada ve bar tabureleri
+    ///    batıya, salonun açık merkezine ve kırmızı perdeli pencerelere bakar. Zemin platformu üst kat zeminine (y ≈ 34.95) oturur.
+    ///  • Şömine (Mantel) ışığı ve üstündeki vazoyla birlikte mutfak dolaplarından ~1 birim boşluk kalacak kadar kuzeye kaydırılır
+    ///    (hedef konuma göre: tekrar çalıştırmada birikmez; kuzeydeki kitaplığa çarpacak kadar kaydırılmaz).
+    ///  • Yalnızca mutfak parçalarının hacmiyle fiilen kesişen dekor eşyaları (kitaplık ve kitapları, tablo, aplik, saksılar)
+    ///    devre dışı bırakılır (SetActive false, silinmez) ve "_ClearedDecor" altında kaydedilir; bir sonraki çalıştırmada önce geri
+    ///    açılır. Duvar, zemin, tavan, perde, pencere, sütun, merdiven, şömine ve oyun birimleri asla kapatılmaz.
+    ///  • Tezgah, ada, kuzine, davlumbaz, dolap ve taburelerin her birine katı BoxCollider; L biçimli zemin platformuna MeshCollider;
+    ///    cam kapaklara collider yok.
     ///  • Ada ve tezgahlardaki porselen tabak/kase/kupalar editörde yerleştirilmiş BreakableProp olur (kırılınca ödül fırlar).
-    ///  • Düşman devriye hacimleri: hava üssü filosu yeni FleetPatrol değerlerine (güney sınırı z = +22) çekilir; mutfak
-    ///    hacmine taşan diğer düşman uçaklarının devriye kutuları en az alan kaybettiren yönden kırpılır.
+    ///  • Düşman devriye hacimleri: hava üssü filosu FleetPatrol değerlerine çekilir; mutfak hacmine taşan diğer düşman uçaklarının
+    ///    devriye kutuları en az alan kaybettiren yönden kırpılır, kırpılamayan (tamamen mutfak üstündeki) kutu ve uçak dışarı taşınır.
     /// </summary>
     public static partial class VictorianSceneSetup
     {
         private const string KitchenFbx = ModelsFolder + "/AmericanKitchen.fbx";
         private const string KitchenMaterialFolder = "Assets/_Game/Materials/Kitchen";
         private const string KitchenRootName = "Airfix_AmericanKitchen";
+        private const string ClearedRecordName = "_ClearedDecor";
         private const float KitchenScale = 10f;   // Blender metre → Unity (10 birim = 1 m)
-        // Model: arka L tezgah yerel −z (sırt) ve −x (yan kol); Y 90° → sırt dünya −x (batı duvarı), yan kol +z (merdiven tarafı),
-        // ada/tabureler +x (şömine), açık uç −z (kırmızı perdeli pencere).
-        private const float KitchenYaw = 90f;
-        private const float KitchenCenterZ = -2.5f;        // z −25.5…+20.5: perde eteği (z −25.4, y ≥ 36.5) ve merdiven başı (z ≥ 25) açık
-        private const float KitchenWallProbeX = -30f;      // batı duvarını bu noktadan batıya ışınla bul
-        private const float KitchenWallFaceFallback = -43.72f;
+        // Y −90°: yerel −z (sırt) → dünya +x (doğu duvarı), yerel −x (yan kol) → dünya −z (güney duvarı),
+        // yerel +z (bar/tabureler) → dünya −x (salon merkezi), yerel +x (açık uç) → dünya +z (şömine tarafı).
+        private const float KitchenYaw = -90f;
+        private static readonly Vector3 EastWallProbe = new Vector3(30f, 48f, -12f);    // doğu duvarına (+x) ışın
+        private static readonly Vector3 SouthWallProbe = new Vector3(30f, 48f, -15f);   // güney duvarına (−z) ışın
+        private const float EastWallFallback = 44.71f;
+        private const float SouthWallFallback = -28.33f;
         private const float KitchenAirMargin = 7f;         // devriye kutusu mutfaktan en az bu kadar uzak
         private const float OverlapTolerance = 0.02f;      // mutfak parçasına bu kadar dokunan (duvar yüzü gibi) çakışma sayılmaz
+        private const float PropRootSearchPad = 10f;       // devre dışı bırakılacak üst obje: tüm renderer'ları mutfağa bu kadar yakın
+
+        private const string FireplaceName = "Mantel (1)";
+        private const string FireplaceNeighbourName = "BookShelf_1 (5)";   // şöminenin kuzeyindeki kitaplık (taşınmaz)
+        private const float FireplaceGap = 1.2f;           // mutfak dolaplarının ucu ile şömine arası hedef boşluk
+        private const float FireplaceNeighbourGap = 0.1f;
+
         private static readonly string[] StructuralKeywords =
         {
             "wall", "floor", "ceiling", "curtain", "window", "holder", "door", "stair", "banister", "roof", "carpet", "rug", "mantel"
         };
 
         private static readonly string[] KitchenDishPrefixes = { "Kitchen_Plate", "Kitchen_Bowl", "Kitchen_Mug" };
+        private static readonly string[] KitchenBackRunNames = { "Kitchen_CounterSouthA", "Kitchen_CounterSouthB", "Kitchen_UpperSouthA", "Kitchen_UpperSouthB", "Kitchen_WorktopSouthB" };
         private const string KitchenGlassName = "Kitchen_Glass";
         private const string KitchenRangeName = "Kitchen_Range";
+        private const string KitchenFloorName = "Kitchen_Floor";
         private const float RangeCooktopHeight = 0.935f;   // m: platform (0.035) + gövde + ocak gözleri
         private const float RangeShieldDepth = 0.2f;       // m: arka kalkan + ısıtma rafı derinliği
 
@@ -87,7 +105,8 @@ namespace AirfixDogfighter.EditorTools
             Undo.IncrementCurrentGroup();
             Undo.SetCurrentGroupName("Airfix Amerikan Mutfak");
             int undoGroup = Undo.GetCurrentGroup();
-            report.Append("\n  Sahne: ").Append(BuildKitchen(scene, out Bounds kitchenBounds, out string cleared));
+            report.Append("\n  Sahne: ").Append(BuildKitchen(scene, out Bounds kitchenBounds, out string cleared, out string fireplace));
+            report.Append("\n  Şömine: ").Append(fireplace);
             report.Append("\n  Devre dışı (mutfakla çakışan): ").Append(cleared);
             report.Append("\n  Devriye: ").Append(ClampPatrolVolumesAwayFromKitchen(kitchenBounds));
             Undo.CollapseUndoOperations(undoGroup);
@@ -115,31 +134,29 @@ namespace AirfixDogfighter.EditorTools
             return true;
         }
 
-        private static string BuildKitchen(Scene scene, out Bounds final, out string cleared)
+        private static string BuildKitchen(Scene scene, out Bounds final, out string cleared, out string fireplace)
         {
             final = default;
             cleared = "-";
+            fireplace = "-";
+            int restored = 0;
             foreach (GameObject root in scene.GetRootGameObjects())
             {
-                if (root.name == KitchenRootName) Undo.DestroyObjectImmediate(root);
+                if (root.name != KitchenRootName) continue;
+                restored += RestoreClearedDecor(scene, root.transform);
+                Undo.DestroyObjectImmediate(root);
             }
 
             var model = AssetDatabase.LoadAssetAtPath<GameObject>(KitchenFbx);
             if (model == null) return KitchenFbx + " yüklenemedi";
 
-            // Penceresiz batı ahşap duvarının iç yüzü (yalnızca "Wall" vuruşları; önündeki dekor sayılmaz)
             Physics.SyncTransforms();
-            float wallX = KitchenWallFaceFallback;
-            bool wallFound = false;
-            foreach (RaycastHit h in Physics.RaycastAll(new Vector3(KitchenWallProbeX, UpperFloorSurfaceY + 13f, KitchenCenterZ), Vector3.left, 30f, ~0, QueryTriggerInteraction.Ignore))
-            {
-                if (!h.collider.name.StartsWith("Wall")) continue;
-                if (!wallFound || h.point.x > wallX) { wallX = h.point.x; wallFound = true; }
-            }
+            float eastX = ProbeWall(EastWallProbe, Vector3.right, EastWallFallback, out bool eastFound);
+            float southZ = ProbeWall(SouthWallProbe, Vector3.back, SouthWallFallback, out bool southFound);
 
             // Üst kat zemini (yalnızca "Floor" vuruşu; halı/eşya değil)
             float floorY = UpperFloorSurfaceY;
-            foreach (RaycastHit h in Physics.RaycastAll(new Vector3(wallX + 16f, UpperFloorSurfaceY + 5f, KitchenCenterZ), Vector3.down, 10f, ~0, QueryTriggerInteraction.Ignore))
+            foreach (RaycastHit h in Physics.RaycastAll(new Vector3(eastX - 16f, UpperFloorSurfaceY + 5f, southZ + 20f), Vector3.down, 10f, ~0, QueryTriggerInteraction.Ignore))
             {
                 if (h.collider.name.StartsWith("Floor")) { floorY = h.point.y; break; }
             }
@@ -147,7 +164,7 @@ namespace AirfixDogfighter.EditorTools
             var rootGo = new GameObject(KitchenRootName);
             Undo.RegisterCreatedObjectUndo(rootGo, "Kitchen Root");
             SceneManager.MoveGameObjectToScene(rootGo, scene);
-            rootGo.transform.SetPositionAndRotation(new Vector3(wallX + 16f, floorY, KitchenCenterZ), Quaternion.Euler(0f, KitchenYaw, 0f));
+            rootGo.transform.SetPositionAndRotation(new Vector3(eastX - 16f, floorY, southZ + 23f), Quaternion.Euler(0f, KitchenYaw, 0f));
 
             var instance = (GameObject)PrefabUtility.InstantiatePrefab(model, scene);
             instance.name = "AmericanKitchen";
@@ -157,14 +174,16 @@ namespace AirfixDogfighter.EditorTools
             t.localRotation = Quaternion.identity;
             t.localScale = Vector3.one * KitchenScale;
 
-            // Sırt (arka paneller + dolap arkaları) duvar yüzüne sıfır, platform tabanı zemine sıfır, merkez KitchenCenterZ
+            // Sırt doğu duvarına, yan kol güney duvarına, platform tabanı zemine sıfır
             Physics.SyncTransforms();
             if (TryGetRendererBounds(t, out Bounds raw))
-                t.position += new Vector3(wallX - raw.min.x, floorY - raw.min.y, KitchenCenterZ - raw.center.z);
+                t.position += new Vector3(eastX - raw.max.x, floorY - raw.min.y, southZ - raw.min.z);
             Physics.SyncTransforms();
             TryGetRendererBounds(t, out final);
 
-            cleared = DisableDecorOverlappingKitchen(scene, rootGo.transform);
+            fireplace = MoveFireplaceClear(scene, instance.transform);
+            Physics.SyncTransforms();
+            cleared = (restored > 0 ? "önceki " + restored + " eşya geri açıldı; " : "") + DisableDecorOverlappingKitchen(scene, rootGo.transform);
 
             int colliders = 0, dishes = 0;
             foreach (MeshRenderer r in instance.GetComponentsInChildren<MeshRenderer>(true))
@@ -190,15 +209,113 @@ namespace AirfixDogfighter.EditorTools
                     colliders += AddRangeColliders(go, r.bounds, floorY, rootGo.transform.rotation * Vector3.back);
                     continue;
                 }
+                if (go.name == KitchenFloorName)
+                {
+                    // L biçimli platform (şömine önü ve pencere sütunu köşesi kesik): sınır kutusu kesik bölgeleri de kaplardı
+                    var mc = go.AddComponent<MeshCollider>();
+                    mc.sharedMesh = go.GetComponent<MeshFilter>().sharedMesh;
+                    mc.convex = false;
+                    colliders++;
+                    continue;
+                }
                 var box = go.AddComponent<BoxCollider>();   // yerel mesh sınırlarına oturur
                 box.isTrigger = false;
                 colliders++;
             }
 
             Vector3 size = final.size;
-            return "duvar yüzü x " + wallX.ToString("0.00") + (wallFound ? "" : " (varsayılan)") + "; x " + final.min.x.ToString("0.0") + "…" + final.max.x.ToString("0.0") + ", z " + final.min.z.ToString("0.0") + "…" + final.max.z.ToString("0.0") +
-                   ", y " + final.min.y.ToString("0.00") + "…" + final.max.y.ToString("0.00") + " (" + size.x.ToString("0.0") + " × " + size.z.ToString("0.0") +
-                   " × " + size.y.ToString("0.0") + "), " + colliders + " BoxCollider, " + dishes + " kırılabilir porselen";
+            return "doğu duvarı x " + eastX.ToString("0.00") + (eastFound ? "" : " (varsayılan)") + ", güney duvarı z " + southZ.ToString("0.00") +
+                   (southFound ? "" : " (varsayılan)") + "; x " + final.min.x.ToString("0.0") + "…" + final.max.x.ToString("0.0") + ", z " +
+                   final.min.z.ToString("0.0") + "…" + final.max.z.ToString("0.0") + ", y " + final.min.y.ToString("0.00") + "…" + final.max.y.ToString("0.00") +
+                   " (" + size.x.ToString("0.0") + " × " + size.z.ToString("0.0") + " × " + size.y.ToString("0.0") + "), " + colliders + " BoxCollider, " +
+                   dishes + " kırılabilir porselen";
+        }
+
+        /// <summary>Duvarın iç yüzü: ışının vurduğu en yakın "Wall" objesi (önündeki dekor/sütun sayılmaz).</summary>
+        private static float ProbeWall(Vector3 origin, Vector3 dir, float fallback, out bool found)
+        {
+            found = false;
+            float best = float.MaxValue, value = fallback;
+            foreach (RaycastHit h in Physics.RaycastAll(origin, dir, 40f, ~0, QueryTriggerInteraction.Ignore))
+            {
+                if (!h.collider.name.StartsWith("Wall") || h.distance >= best) continue;
+                best = h.distance;
+                value = Mathf.Abs(dir.x) > 0.5f ? h.point.x : h.point.z;
+                found = true;
+            }
+            return value;
+        }
+
+        /// <summary>
+        /// Şömineyi (ve sınırları içindeki ışık/vazo gibi eşyaları) mutfak dolaplarının ucundan FireplaceGap kadar boşluk kalacak
+        /// konuma kuzeye kaydırır; kuzeydeki kitaplığa çarpmayacak kadar sınırlar. Hedef konuma göre: tekrar çalıştırmada birikmez.
+        /// </summary>
+        private static string MoveFireplaceClear(Scene scene, Transform kitchen)
+        {
+            Transform mansion = FindRootChild(scene, "VictorianMansion_Root", FireplaceName);
+            if (mansion == null) return FireplaceName + " yok — atlandı";
+            if (!TryGetColliderOrRendererBounds(mansion, out Bounds fb)) return "şömine sınırı okunamadı";
+
+            float cabinetEnd = float.MinValue;
+            foreach (string n in KitchenBackRunNames)
+            {
+                Transform p = kitchen.Find(n);
+                Renderer r = p != null ? p.GetComponent<Renderer>() : null;
+                if (r != null) cabinetEnd = Mathf.Max(cabinetEnd, r.bounds.max.z);
+            }
+            if (cabinetEnd == float.MinValue) return "mutfak dolapları bulunamadı";
+
+            float limit = float.MaxValue;
+            Transform neighbour = FindRootChild(scene, "VictorianMansion_Root", FireplaceNeighbourName);
+            if (neighbour != null && TryGetColliderOrRendererBounds(neighbour, out Bounds nb)) limit = nb.min.z - FireplaceNeighbourGap - fb.max.z;
+
+            float wanted = cabinetEnd + FireplaceGap - fb.min.z;
+            float delta = Mathf.Min(Mathf.Max(0f, wanted), limit);
+            if (delta <= 0.001f) return "kaydırma gerekmedi (dolap ucu z " + cabinetEnd.ToString("0.00") + ", şömine z " + fb.min.z.ToString("0.00") + ")";
+
+            // Şöminenin üstündeki/içindeki eşyalar (ışık, vazo): konumu şömine sınırında olan kök çocukları
+            var movers = new List<Transform> { mansion };
+            Bounds zone = fb;
+            zone.Expand(new Vector3(1f, 0f, 1f));
+            foreach (Transform c in mansion.parent)
+            {
+                if (c == mansion || !c.gameObject.activeSelf || !zone.Contains(c.position)) continue;
+                string n = c.name.ToLowerInvariant();
+                if (n.Contains("wall") || n.Contains("holder") || n.Contains("bookshelf") || n.Contains("carpet") || n.Contains("floor") || n.Contains("ceiling")) continue;
+                movers.Add(c);
+            }
+            var names = new List<string>();
+            foreach (Transform m in movers)
+            {
+                Undo.RecordObject(m, "Kitchen Move Fireplace");
+                m.position += new Vector3(0f, 0f, delta);
+                names.Add(m.name);
+            }
+            return "+" + delta.ToString("0.00") + " birim kuzeye (" + string.Join(", ", names) + "); dolap ucu z " + cabinetEnd.ToString("0.00") +
+                   " → şömine z " + (fb.min.z + delta).ToString("0.00") + (delta < wanted - 0.001f ? " (kuzeydeki kitaplık sınırı)" : "");
+        }
+
+        private static Transform FindRootChild(Scene scene, string rootName, string childName)
+        {
+            foreach (GameObject root in scene.GetRootGameObjects())
+            {
+                if (root.name != rootName) continue;
+                Transform c = root.transform.Find(childName);
+                if (c != null) return c;
+            }
+            return null;
+        }
+
+        private static bool TryGetColliderOrRendererBounds(Transform t, out Bounds b)
+        {
+            b = default;
+            bool any = false;
+            foreach (Collider c in t.GetComponentsInChildren<Collider>(false))
+            {
+                if (!c.enabled || c.isTrigger) continue;
+                if (!any) { b = c.bounds; any = true; } else b.Encapsulate(c.bounds);
+            }
+            return any || TryGetRendererBounds(t, out b);
         }
 
         /// <summary>
@@ -237,21 +354,27 @@ namespace AirfixDogfighter.EditorTools
             box.size = new Vector3(Mathf.Abs(s.x), Mathf.Abs(s.y), Mathf.Abs(s.z));
         }
 
+        // ================================================================ Çakışan dekor
+
         /// <summary>
         /// Yalnızca mutfak parçalarının (her parçanın kendi sınır kutusu, toplam dış kutu değil) hacmiyle fiilen kesişen dekor
-        /// eşyalarını devre dışı bırakır; bunların üstünde duran küçük eşyalar (masadaki mum/kase) havada kalmasın diye onlar da.
-        /// Devre dışı bırakılan: sahne kökünün doğrudan çocuğu (ör. VictorianMansion_Root/Clock). Kökler, yapısal parçalar
-        /// (duvar, zemin, tavan, perde, pencere, merdiven, şömine…) ve oyun birimleri asla kapatılmaz.
+        /// eşyalarını devre dışı bırakır; bunların üstünde duran küçük eşyalar havada kalmasın diye onlar da. Kapatılan birim: tüm
+        /// renderer'ları mutfağın yakınında kalan en üst ata (ör. Clock, Books_Group_1 (7)); uzak parçaları olan ortak ebeveynler
+        /// (ör. tabloyu taşıyan Table_2) kapatılmaz. Kapatılanlar mutfak kökünün altına kaydedilir (bir sonraki kurulumda geri açılır).
         /// </summary>
         private static string DisableDecorOverlappingKitchen(Scene scene, Transform kitchen)
         {
             var parts = new List<Bounds>();
+            Bounds near = default;
+            bool hasNear = false;
             foreach (Renderer r in kitchen.GetComponentsInChildren<Renderer>(false))
             {
                 Bounds b = r.bounds;
+                if (!hasNear) { near = b; hasNear = true; } else near.Encapsulate(b);
                 b.Expand(-2f * OverlapTolerance);
                 parts.Add(b);
             }
+            near.Expand(2f * PropRootSearchPad);
 
             var disabled = new List<GameObject>();
             var disabledBounds = new List<Bounds>();
@@ -264,30 +387,86 @@ namespace AirfixDogfighter.EditorTools
                     foreach (Renderer r in root.GetComponentsInChildren<Renderer>(false))
                     {
                         if (!r.enabled || r is ParticleSystemRenderer) continue;
-                        Transform prop = TopLevelChild(r.transform, root.transform);
-                        if (prop == null || !prop.gameObject.activeSelf || disabled.Contains(prop.gameObject)) continue;
+                        Transform prop = PropRoot(r.transform, root.transform, near);
+                        if (prop == null || !prop.gameObject.activeInHierarchy || disabled.Contains(prop.gameObject)) continue;
                         if (IsStructuralOrGameplay(r.transform, prop)) continue;
 
                         Bounds rb = r.bounds;
                         bool hit = pass == 0 ? IntersectsAny(rb, parts) : RestsOnAny(rb, disabledBounds);
                         if (!hit) continue;
 
+                        TryGetRendererBounds(prop, out Bounds pb);
                         Undo.RecordObject(prop.gameObject, "Kitchen Clear Decor");
                         prop.gameObject.SetActive(false);
                         disabled.Add(prop.gameObject);
-                        disabledBounds.Add(rb);
-                        names.Add(root.name + "/" + prop.name);
+                        disabledBounds.Add(pb);
+                        names.Add(PathFromRoot(prop));
                     }
                 }
             }
+
+            // Kayıt: _ClearedDecor/<sahne yolu> (bir sonraki kurulumda RestoreClearedDecor geri açar)
+            var record = new GameObject(ClearedRecordName);
+            record.transform.SetParent(kitchen, false);
+            record.SetActive(false);
+            foreach (string n in names) new GameObject(n).transform.SetParent(record.transform, false);
             return names.Count == 0 ? "yok" : names.Count + " eşya: " + string.Join(", ", names);
         }
 
-        private static Transform TopLevelChild(Transform t, Transform root)
+        /// <summary>Önceki kurulumun kapattığı eşyaları geri açar (kayıt yolu: "Kök/Çocuk/..." ).</summary>
+        private static int RestoreClearedDecor(Scene scene, Transform oldKitchen)
+        {
+            Transform record = oldKitchen.Find(ClearedRecordName);
+            if (record == null) return 0;
+            int count = 0;
+            for (int i = 0; i < record.childCount; i++)
+            {
+                string path = record.GetChild(i).name;
+                int slash = path.IndexOf('/');
+                if (slash <= 0) continue;
+                string rootName = path.Substring(0, slash), rest = path.Substring(slash + 1);
+                foreach (GameObject root in scene.GetRootGameObjects())
+                {
+                    if (root.name != rootName) continue;
+                    Transform t = root.transform.Find(rest);
+                    if (t == null || t.gameObject.activeSelf) continue;
+                    Undo.RecordObject(t.gameObject, "Kitchen Restore Decor");
+                    t.gameObject.SetActive(true);
+                    count++;
+                    break;
+                }
+            }
+            return count;
+        }
+
+        /// <summary>Renderer'dan yukarı: tüm renderer'ları "near" içinde kalan en üst ata (kök hariç).</summary>
+        private static Transform PropRoot(Transform t, Transform root, Bounds near)
         {
             if (t == root) return null;
-            while (t.parent != null && t.parent != root) t = t.parent;
-            return t.parent == root ? t : null;
+            Transform best = t;
+            for (Transform p = t.parent; p != null && p != root; p = p.parent)
+            {
+                if (!AllRenderersInside(p, near)) break;
+                best = p;
+            }
+            return best;
+        }
+
+        private static bool AllRenderersInside(Transform t, Bounds near)
+        {
+            foreach (Renderer r in t.GetComponentsInChildren<Renderer>(true))
+            {
+                Bounds b = r.bounds;
+                if (!near.Contains(b.min) || !near.Contains(b.max)) return false;
+            }
+            return true;
+        }
+
+        private static string PathFromRoot(Transform t)
+        {
+            string path = t.name;
+            for (Transform p = t.parent; p != null; p = p.parent) path = p.name + "/" + path;
+            return path;
         }
 
         private static bool IsStructuralOrGameplay(Transform renderer, Transform prop)
@@ -335,9 +514,12 @@ namespace AirfixDogfighter.EditorTools
             return false;
         }
 
+        // ================================================================ Devriye
+
         /// <summary>
-        /// Hava üssü filosunu yeni FleetPatrol hacmine çeker; mutfağa (+ KitchenAirMargin) taşan diğer düşman uçaklarının devriye
-        /// kutusunu dört yatay yönden en az hacim kaybettirenle kırpar (ör. M4_Boss: güney sınırı z = +22).
+        /// Hava üssü filosunu FleetPatrol hacmine çeker; mutfağa (+ KitchenAirMargin) taşan diğer düşman uçaklarının devriye kutusunu
+        /// dört yatay yönden en az hacim kaybettirenle kırpar. Hiçbir yönde kırpılamayan (kutusu mutfağın üstünde kalan) uçağın kutusu
+        /// ve kendisi en kısa yönde mutfak dışına taşınır.
         /// </summary>
         private static string ClampPatrolVolumesAwayFromKitchen(Bounds keepOut)
         {
@@ -357,6 +539,7 @@ namespace AirfixDogfighter.EditorTools
 
                 Vector3 c = centerProp.vector3Value, e = extentsProp.vector3Value;
                 Vector3 nc = c, ne = e;
+                Vector3 shift = Vector3.zero;
                 bool fleet = ai.name.StartsWith("M4_Airbase_Fighter") || (routeProp != null && routeProp.objectReferenceValue != null &&
                              routeProp.objectReferenceValue.name == "M4_Airbase_PatrolRoute");
                 if (fleet)
@@ -366,7 +549,9 @@ namespace AirfixDogfighter.EditorTools
                 }
                 else if (!ClipBoxAway(c - e, c + e, kMin, kMax, out nc, out ne))
                 {
-                    continue;
+                    if (!ShiftBoxAway(c - e, c + e, kMin, kMax, out shift)) continue;
+                    nc = c + shift;
+                    ne = e;
                 }
                 if ((nc - c).sqrMagnitude < 0.0001f && (ne - e).sqrMagnitude < 0.0001f) continue;
 
@@ -374,7 +559,18 @@ namespace AirfixDogfighter.EditorTools
                 centerProp.vector3Value = nc;
                 extentsProp.vector3Value = ne;
                 so.ApplyModifiedProperties();
-                changed.Add(ai.name + " z " + (nc.z - ne.z).ToString("0") + "…" + (nc.z + ne.z).ToString("0") + ", x " + (nc.x - ne.x).ToString("0") + "…" + (nc.x + ne.x).ToString("0"));
+
+                // Uçağın kendisi mutfak hacminin (+ pay) içindeyse kutuyla birlikte taşı
+                Vector3 pos = ai.transform.position;
+                bool inside = pos.x > kMin.x && pos.x < kMax.x && pos.z > kMin.z && pos.z < kMax.z && pos.y > kMin.y && pos.y < kMax.y;
+                if (inside)
+                {
+                    Vector3 move = shift != Vector3.zero ? shift : new Vector3(Mathf.Clamp(pos.x, nc.x - ne.x, nc.x + ne.x) - pos.x, 0f, Mathf.Clamp(pos.z, nc.z - ne.z, nc.z + ne.z) - pos.z);
+                    Undo.RecordObject(ai.transform, "Kitchen Move Fighter");
+                    ai.transform.position = pos + move;
+                }
+                changed.Add(ai.name + " z " + (nc.z - ne.z).ToString("0") + "…" + (nc.z + ne.z).ToString("0") + ", x " + (nc.x - ne.x).ToString("0") + "…" +
+                            (nc.x + ne.x).ToString("0") + (inside ? " (uçak taşındı)" : ""));
             }
             return changed.Count == 0 ? "değişiklik yok" : string.Join("; ", changed);
         }
@@ -387,8 +583,7 @@ namespace AirfixDogfighter.EditorTools
         {
             center = (min + max) * 0.5f;
             extents = (max - min) * 0.5f;
-            bool overlap = min.x < kMax.x && max.x > kMin.x && min.z < kMax.z && max.z > kMin.z && min.y < kMax.y && max.y > kMin.y;
-            if (!overlap) return false;
+            if (!Overlaps(min, max, kMin, kMax)) return false;
 
             const float minSpan = 8f;
             float bestKeep = -1f;
@@ -410,5 +605,41 @@ namespace AirfixDogfighter.EditorTools
             extents = (bestMax - bestMin) * 0.5f;
             return true;
         }
+
+        /// <summary>
+        /// Kırpılamayan kutu: mutfaktan çıkması için en kısa yatay öteleme (kuzey/güney/doğu/batı); yeni merkezi konak içinde
+        /// (altında üst kat zemini, üstünde tavan) kalmayan yönler (ör. doğu duvarının dışı) elenir.
+        /// </summary>
+        private static bool ShiftBoxAway(Vector3 min, Vector3 max, Vector3 kMin, Vector3 kMax, out Vector3 shift)
+        {
+            shift = Vector3.zero;
+            if (!Overlaps(min, max, kMin, kMax)) return false;
+            Vector3 center = (min + max) * 0.5f;
+            var options = new[]
+            {
+                new Vector3(0f, 0f, kMax.z - min.z), new Vector3(0f, 0f, kMin.z - max.z),
+                new Vector3(kMax.x - min.x, 0f, 0f), new Vector3(kMin.x - max.x, 0f, 0f)
+            };
+            float best = float.MaxValue;
+            for (int i = 0; i < options.Length; i++)
+            {
+                float len = options[i].magnitude;
+                if (len >= best || !IsIndoorsUpper(center + options[i])) continue;
+                best = len;
+                shift = options[i];
+            }
+            return best < float.MaxValue;
+        }
+
+        private static bool IsIndoorsUpper(Vector3 p)
+        {
+            if (Physics.CheckSphere(p, 2f, ~0, QueryTriggerInteraction.Ignore)) return false;
+            if (!Physics.Raycast(p, Vector3.down, out RaycastHit floor, 40f, ~0, QueryTriggerInteraction.Ignore)) return false;
+            if (floor.point.y < UpperFloorSurfaceY - 1f || floor.point.y > UpperFloorSurfaceY + 6f) return false;
+            return Physics.Raycast(p, Vector3.up, 40f, ~0, QueryTriggerInteraction.Ignore);
+        }
+
+        private static bool Overlaps(Vector3 min, Vector3 max, Vector3 kMin, Vector3 kMax) =>
+            min.x < kMax.x && max.x > kMin.x && min.z < kMax.z && max.z > kMin.z && min.y < kMax.y && max.y > kMin.y;
     }
 }
