@@ -15,8 +15,10 @@ namespace AirfixDogfighter.EditorTools
     /// "Airfix/10. Üst Kat Amerikan Mutfağını Kur" (savaş sahnesi; tekrar çalıştırılabilir):
     ///  • AmericanKitchen.fbx (Blender, 1 birim = 1 m; 4.6 × 3.2 m, tavan 3.28 m) materyalleri URP Lit'e çevrilir
     ///    (Assets/_Game/Materials/Kitchen). Model Blender'da Unity eksenlerinde kuruldu: yerel −z kenarı arka tezgah sırtı, yerel −x
-    ///    kenarı L'nin yan kolu; zemin platformu dolap/ada hizasında biter, sırtta duvar sütunu kaidesi için 6 cm oyuk vardır.
-    ///  • "Airfix_AmericanKitchen" kökü her çalıştırmada silinip yeniden kurulur: ×10 ölçekle Y çevresinde −90° döndürülüp üst kat
+    ///    kenarı L'nin yan kolu; zemin platformu dolap/ada hizasında biter. Model ×12 yerleşime göre kesildi: yan kol güney duvar
+    ///    sütununun (Holder 34) önünde, yan üst dolap ve fayans duvar apliğinin (Lamp_2 (12)) önünde biter; baca tavana kırpıldı;
+    ///    doğu duvar sütununun (Holder 27) kaidesi ve başlığı için kuzine/fayans/baca sırtında 4–6 cm oyuk vardır.
+    ///  • "Airfix_AmericanKitchen" kökü her çalıştırmada silinip yeniden kurulur: ×12 ölçekle Y çevresinde −90° döndürülüp üst kat
     ///    güney salonunun güneydoğu köşesine oturur: arka tezgah sırtı penceresiz doğu ahşap duvarına (x ≈ 44.71), yan kol tablolu/
     ///    aplikli penceresiz güney duvar parçasına (z ≈ −28.33) sıfır yaslanır (ikisi de ışınla ölçülür). Ada ve bar tabureleri
     ///    batıya, salonun açık merkezine ve kırmızı perdeli pencerelere bakar. Zemin platformu üst kat zeminine (y ≈ 34.95) oturur.
@@ -37,7 +39,7 @@ namespace AirfixDogfighter.EditorTools
         private const string KitchenMaterialFolder = "Assets/_Game/Materials/Kitchen";
         private const string KitchenRootName = "Airfix_AmericanKitchen";
         private const string ClearedRecordName = "_ClearedDecor";
-        private const float KitchenScale = 10f;   // Blender metre → Unity (10 birim = 1 m)
+        private const float KitchenScale = 12f;   // Blender metre → Unity (sahne 10 birim = 1 m; mutfak %20 büyük yerleşir)
         // Y −90°: yerel −z (sırt) → dünya +x (doğu duvarı), yerel −x (yan kol) → dünya −z (güney duvarı),
         // yerel +z (bar/tabureler) → dünya −x (salon merkezi), yerel +x (açık uç) → dünya +z (şömine tarafı).
         private const float KitchenYaw = -90f;
