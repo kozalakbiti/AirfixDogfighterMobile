@@ -114,10 +114,19 @@ namespace AirfixDogfighter.Combat
         [SerializeField] private float _tracerWidth = 0.12f;
         [SerializeField] private Material _tracerMaterial;
 
-        [Header("Mobil Soft Auto-Aim")]
-        [Tooltip("Nişangah ekseninden bu açı içindeki hedeflere mermiler hafifçe yönelir.")]
-        [SerializeField, Range(0f, 15f)] private float _aimAssistAngle = 7f;
-        [SerializeField] private float _aimAssistRange = 120f;
+        // Alan adları bilerek yeni (eski _aimAssistAngle = 7 / _aimAssistRange sahnede kayıtlıydı): güçlendirilmiş değerler geçerli olur.
+        [Header("Mobil Soft Auto-Aim (güçlendirilmiş)")]
+        [Tooltip("Nişangah ekseninden bu açı içindeki hedeflere (uçak, tank, asker, uçaksavar, gemi, yapı) kilitlenilir.")]
+        [SerializeField, Range(0f, 20f)] private float _assistConeAngle = 12f;
+        [SerializeField] private float _assistRange = 150f;
+        [Tooltip("Ateşte namlu yönü kilitli hedefe doğru koni açısının bu oranı kadar bükülür (0–1).")]
+        [SerializeField, Range(0f, 1f)] private float _assistBendStrength = 0.9f;
+        [Tooltip("Soft Bullet Magnetism: mermi uçarken kilitli hedefe en fazla bu hızla (derece/sn) yumuşakça döner.")]
+        [SerializeField] private float _bulletMagnetism = 75f;
+        [Tooltip("Mermi çarpışma yarıçapı (SphereCast): hedefe çok yakın geçen atışlar da isabet sayılır.")]
+        [SerializeField] private float _bulletHitRadius = 0.45f;
+        [Tooltip("Roket çarpışma yarıçapı (SphereCast).")]
+        [SerializeField] private float _rocketHitRadius = 0.8f;
 
         [Header("Roket")]
         [SerializeField] private float _rocketCooldown = 4f;
@@ -156,6 +165,7 @@ namespace AirfixDogfighter.Combat
             public Vector3 Velocity;
             public float Life;
             public Transform Visual;
+            public ITargetable Target;   // ateş anındaki kilit (mıknatıslanma)
         }
 
         private struct Rocket
@@ -308,7 +318,7 @@ namespace AirfixDogfighter.Combat
             bool canFire = _aircraft == null || !_aircraft.IsDestroyed;
 
             ReadInput();
-            AimTarget = FindTarget(_transform.position, _transform.forward, _aimAssistAngle, _aimAssistRange);
+            AimTarget = FindTarget(_transform.position, _transform.forward, _assistConeAngle, _assistRange);
 
             if (_rocketCooldownTimer > 0f) _rocketCooldownTimer -= dt;
             if (_superGunTimer > 0f) _superGunTimer -= dt;
@@ -429,13 +439,13 @@ namespace AirfixDogfighter.Combat
 
             Vector3 direction = _transform.forward;
 
-            // Soft auto-aim: en fazla _aimAssistAngle kadar hedefe doğru bük.
+            // Soft auto-aim: en fazla koni açısı × güç kadar hedefin önleme noktasına doğru bük.
             if (AimTarget != null)
             {
                 Vector3 toTarget = GetLeadPoint(AimTarget, origin, _bulletSpeed) - origin;
                 if (toTarget.sqrMagnitude > 0.01f)
                 {
-                    direction = Vector3.RotateTowards(direction, toTarget.normalized, _aimAssistAngle * Mathf.Deg2Rad, 0f);
+                    direction = Vector3.RotateTowards(direction, toTarget.normalized, _assistConeAngle * _assistBendStrength * Mathf.Deg2Rad, 0f);
                 }
             }
 
@@ -451,6 +461,7 @@ namespace AirfixDogfighter.Combat
             bullet.Position = origin;
             bullet.Velocity = direction * (_bulletSpeed + inheritedSpeed);
             bullet.Life = _bulletLifetime;
+            bullet.Target = AimTarget;
             UpdateTracer(bullet.Visual, origin, direction);
             bullet.Visual.gameObject.SetActive(true);
             _activeBullets++;
@@ -464,12 +475,29 @@ namespace AirfixDogfighter.Combat
                 ref Bullet bullet = ref _bullets[i];
                 bullet.Life -= dt;
 
+                // Soft Bullet Magnetism: kilitli hedef hâlâ önündeyse (arkada kalmadıysa) hız yönü yumuşakça ona döner
+                if (bullet.Target != null)
+                {
+                    if (!TargetRegistry.IsValid(bullet.Target)) bullet.Target = null;
+                    else
+                    {
+                        Vector3 toTarget = bullet.Target.AimPoint - bullet.Position;
+                        float speed = bullet.Velocity.magnitude;
+                        if (speed > 0.01f && Vector3.Dot(toTarget, bullet.Velocity) > 0f)
+                        {
+                            Vector3 dir = Vector3.RotateTowards(bullet.Velocity / speed, toTarget.normalized, _bulletMagnetism * Mathf.Deg2Rad * dt, 0f);
+                            bullet.Velocity = dir * speed;
+                        }
+                        else bullet.Target = null;   // hedefi geçti: düz devam
+                    }
+                }
+
                 Vector3 step = bullet.Velocity * dt;
                 float distance = step.magnitude;
                 if (distance <= 0f) continue;
                 Vector3 direction = step / distance;
 
-                if (TryRaycast(bullet.Position, direction, distance, out RaycastHit hit))
+                if (TryCast(bullet.Position, direction, distance, _bulletHitRadius, out RaycastHit hit))
                 {
                     OnBulletHit(hit);
                     DeactivateBullet(i);
@@ -537,7 +565,7 @@ namespace AirfixDogfighter.Combat
             rocket.Position = origin;
             rocket.Direction = direction;
             rocket.Life = _rocketLifetime;
-            rocket.Target = FindTarget(origin, direction, _rocketLockAngle, _aimAssistRange * 1.5f);
+            rocket.Target = FindTarget(origin, direction, Mathf.Max(_rocketLockAngle, _assistConeAngle), _assistRange * 1.5f);
 
             rocket.Visual.SetPositionAndRotation(origin, Quaternion.LookRotation(direction));
             rocket.Visual.gameObject.SetActive(true);
@@ -568,7 +596,7 @@ namespace AirfixDogfighter.Combat
                 }
 
                 float distance = (_rocketSpeed + speedBonus) * dt;
-                if (TryRaycast(rocket.Position, rocket.Direction, distance, out RaycastHit hit))
+                if (TryCast(rocket.Position, rocket.Direction, distance, _rocketHitRadius, out RaycastHit hit))
                 {
                     Explode(hit.point, hit.normal);
                     DeactivateRocket(i);
@@ -645,10 +673,25 @@ namespace AirfixDogfighter.Combat
 
         // ---------------------------------------------------------------- Ortak
 
-        private bool TryRaycast(Vector3 origin, Vector3 direction, float distance, out RaycastHit closestHit)
+        /// <summary>
+        /// Mermi / roket adımı: yarıçaplı SphereCastNonAlloc (yakın geçen atışlar da isabet sayılır). Başlangıçta zaten
+        /// çakışan collider'lar (distance 0, point 0) — ör. kendi uçağı ya da duvara yapışık adım — sayılmaz; bunlar için
+        /// ince ışın da denenir ki duvarın içinden geçme olmasın.
+        /// </summary>
+        private bool TryCast(Vector3 origin, Vector3 direction, float distance, float radius, out RaycastHit closestHit)
         {
-            int count = Physics.RaycastNonAlloc(origin, direction, _raycastHits, distance, (_hitMask | BreakableProp.HitLayers) & ~IgnoreRaycastMask, QueryTriggerInteraction.Ignore);
+            int mask = (_hitMask | BreakableProp.HitLayers) & ~IgnoreRaycastMask;
+            int count = radius > 0f
+                ? Physics.SphereCastNonAlloc(origin, radius, direction, _raycastHits, distance, mask, QueryTriggerInteraction.Ignore)
+                : 0;
+            if (Closest(count, true, out closestHit)) return true;
 
+            count = Physics.RaycastNonAlloc(origin, direction, _raycastHits, distance, mask, QueryTriggerInteraction.Ignore);
+            return Closest(count, false, out closestHit);
+        }
+
+        private bool Closest(int count, bool skipInitialOverlaps, out RaycastHit closestHit)
+        {
             closestHit = default;
             float closestDistance = float.MaxValue;
             bool found = false;
@@ -657,6 +700,7 @@ namespace AirfixDogfighter.Combat
             {
                 RaycastHit hit = _raycastHits[i];
                 if (hit.collider.attachedRigidbody == _rb) continue; // kendi uçağını vurma
+                if (skipInitialOverlaps && hit.distance <= 0f && hit.point == Vector3.zero) continue;
                 if (hit.distance < closestDistance)
                 {
                     closestDistance = hit.distance;

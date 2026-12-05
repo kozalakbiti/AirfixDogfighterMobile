@@ -1,6 +1,7 @@
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.Rendering.Universal;
+using AirfixDogfighter.UI;
 
 namespace AirfixDogfighter.Combat
 {
@@ -143,6 +144,7 @@ namespace AirfixDogfighter.Combat
         {
             CombatFx fx = Instance;
             if (fx == null || count <= 0) return;
+            count = Budget(count);
 
             Quaternion rotation = LookRotationSafe(normal);
             fx._hitSparksT.SetPositionAndRotation(point, rotation);
@@ -162,12 +164,12 @@ namespace AirfixDogfighter.Combat
             // Katman 2: duman (ateşin arkasında, daha uzun yaşar)
             fx._smokeT.position = point;
             SetShapeRadius(fx._smoke, 0.5f * scale);
-            EmitSized(fx._smoke, Mathf.RoundToInt(10f * scale), 1.4f * scale, 2.6f * scale);
+            EmitSized(fx._smoke, Budget(Mathf.RoundToInt(10f * scale)), 1.4f * scale, 2.6f * scale);
 
             // Katman 1: ateş topu
             fx._fireT.position = point;
             SetShapeRadius(fx._fire, 0.35f * scale);
-            EmitSized(fx._fire, Mathf.RoundToInt(14f * scale), 1.1f * scale, 2.2f * scale);
+            EmitSized(fx._fire, Budget(Mathf.RoundToInt(14f * scale)), 1.1f * scale, 2.2f * scale);
 
             // Katman 4: şok halkası (tek parçacık, hızla genişler)
             fx._shockT.position = point;
@@ -175,20 +177,26 @@ namespace AirfixDogfighter.Combat
 
             // Katman 3: yerçekimli kıvılcımlar (her yöne)
             fx._sparksT.position = point;
-            fx._sparks.Emit(Mathf.RoundToInt(28f * scale));
+            fx._sparks.Emit(Budget(Mathf.RoundToInt(28f * scale)));
 
             if (debrisCount > 0)
             {
                 fx._debrisT.position = point;
                 SetShapeRadius(fx._debris, 0.5f * scale);
                 var emitParams = new ParticleSystem.EmitParams { startColor = debrisColor };
-                fx._debris.Emit(emitParams, debrisCount);
+                fx._debris.Emit(emitParams, Budget(debrisCount));
             }
 
-            fx.FlashLight(point, scale);
+            if (GraphicsQualityApplier.ExplosionLights) fx.FlashLight(point, scale);   // Düşük: anlık nokta ışığı yok
         }
 
         // ---------------------------------------------------------------- Yardımcılar (allocation yok)
+
+        /// <summary>Parçacık sayısını grafik kalitesi bütçesiyle ölçekler (en az 1).</summary>
+        private static int Budget(int count)
+        {
+            return count <= 0 ? 0 : Mathf.Max(1, Mathf.RoundToInt(count * GraphicsQualityApplier.ParticleBudget));
+        }
 
         private static void SetShapeRadius(ParticleSystem ps, float radius)
         {
@@ -453,7 +461,7 @@ namespace AirfixDogfighter.Combat
             main.playOnAwake = false;
             main.loop = false;
             main.simulationSpace = ParticleSystemSimulationSpace.World;
-            main.maxParticles = maxParticles;
+            main.maxParticles = Budget(maxParticles);   // mobil bütçe (Düşük %40, Orta %65)
             main.scalingMode = ParticleSystemScalingMode.Hierarchy;
             main.startRotation = new ParticleSystem.MinMaxCurve(0f, Mathf.PI * 2f);
 

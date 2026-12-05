@@ -206,13 +206,18 @@ namespace AirfixDogfighter.UI
     }
 
     /// <summary>
-    /// GameSettings.GraphicsQuality'yi uygular (GameSettings.cs içinde; ayrı dosya gerektirmez):
+    /// GameSettings.GraphicsQuality'yi uygular (GameSettings.cs içinde; ayrı dosya gerektirmez). Hedef: Redmi 13 (Mali-G52)
+    /// sınıfı telefonlarda Düşük'te sabit 50–60 FPS.
     ///  • Oyun açılışında bir kez: Application.targetFrameRate = 60, QualitySettings.vSyncCount = 0.
-    ///  • Aktif URP Asset: Render Scale, MSAA, ana ışık gölgesi, yumuşak gölge, gölge mesafesi.
-    ///      0 Düşük : 0.72, MSAA kapalı, ana gölge kapalı, yumuşak gölge kapalı, Bloom/Vignette hafif
-    ///      1 Orta  : 0.85, MSAA 2x, ana gölge açık, gölge mesafesi 60
-    ///      2 Yüksek: 1.0,  MSAA 4x, ana gölge açık, gölge mesafesi 100
-    ///  • Her sahne açılışında: Düşük'te yönlü ışığın gölgesi kapatılır ve Bloom/Vignette yumuşatılır; Orta/Yüksek'te özgün değerler.
+    ///  • Aktif URP Asset:
+    ///      0 Düşük : Render Scale 0.60, MSAA kapalı, HDR kapalı, ana + ek ışık gölgeleri kapalı, yumuşak gölge kapalı
+    ///      1 Orta  : Render Scale 0.78, MSAA 2x, yalnızca ana (yönlü) ışık gölgesi, 1024 gölge haritası, ek ışık gölgesi kapalı
+    ///      2 Yüksek: Render Scale 0.95, MSAA 4x, asset'in özgün gölge ayarları (tam kalite)
+    ///  • Her sahne açılışında / ayar değişince:
+    ///      Düşük : tüm ışıklarda (yönlü dahil) LightShadows.None, tüm kameralarda post-processing (Bloom/Vignette) kapalı,
+    ///              en güçlü 8 mekân ışığı açık (küçük ikincil ışıklar kapalı), ortam ışığı ×1.2 (oda kararmasın)
+    ///      Orta  : yönlü ışık özgün gölgesinde, nokta/spot ışık gölgeleri kapalı; post-processing açık
+    ///      Yüksek: tüm özgün değerler
     /// URP Asset bir proje varlığıdır: editörde Play'den çıkarken özgün değerlerine geri yüklenir (asset kalıcı değişmez).
     /// Yalnızca açılışta / sahne yüklenince / ayar değişince çalışır — her kare değil.
     /// </summary>
@@ -220,22 +225,20 @@ namespace AirfixDogfighter.UI
     {
         private static UniversalRenderPipelineAsset _asset;
         private static float _origScale, _origShadowDistance;
-        private static int _origMsaa;
-        private static bool _origMainShadows, _origSoftShadows, _origHdr;
+        private static int _origMsaa, _origShadowRes;
+        private static bool _origMainShadows, _origSoftShadows, _origAdditionalShadows, _origHdr;
 
-        private static readonly FieldInfo MainShadowsField =
-            typeof(UniversalRenderPipelineAsset).GetField("m_MainLightShadowsSupported", BindingFlags.Instance | BindingFlags.NonPublic);
-        private static readonly FieldInfo SoftShadowsField =
-            typeof(UniversalRenderPipelineAsset).GetField("m_SoftShadowsSupported", BindingFlags.Instance | BindingFlags.NonPublic);
+        private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
+        private static readonly FieldInfo MainShadowsField = typeof(UniversalRenderPipelineAsset).GetField("m_MainLightShadowsSupported", Private);
+        private static readonly FieldInfo SoftShadowsField = typeof(UniversalRenderPipelineAsset).GetField("m_SoftShadowsSupported", Private);
+        private static readonly FieldInfo AdditionalShadowsField = typeof(UniversalRenderPipelineAsset).GetField("m_AdditionalLightShadowsSupported", Private);
 
         private static readonly Dictionary<Light, LightShadows> LightShadowOriginals = new Dictionary<Light, LightShadows>();
-        private static readonly Dictionary<Bloom, float> BloomOriginals = new Dictionary<Bloom, float>();
-        private static readonly Dictionary<Bloom, bool> BloomHqOriginals = new Dictionary<Bloom, bool>();
-        private static readonly Dictionary<Vignette, float> VignetteOriginals = new Dictionary<Vignette, float>();
+        private static readonly Dictionary<UniversalAdditionalCameraData, bool> PostOriginals = new Dictionary<UniversalAdditionalCameraData, bool>();
 
-        // Düşük: en güçlü N mekân ışığı açık kalır, gerisi geçici kapanır; ortam ışığı +%15 (oda kararmasın)
-        private const int LowKeepLights = 10;
-        private const float LowAmbientBoost = 1.15f;
+        // Düşük: en güçlü N mekân ışığı açık kalır, gerisi geçici kapanır; ortam ışığı +%20 (oda kararmasın)
+        private const int LowKeepLights = 8;
+        private const float LowAmbientBoost = 1.2f;
         private static readonly string[] UnitRootNames = { "PlayerPlane", "Enemies", "GroundUnits", "WingUnits" };
         private static readonly HashSet<Light> SuppressedLights = new HashSet<Light>();
         private static readonly List<Light> CandidateBuffer = new List<Light>(64);
@@ -252,13 +255,28 @@ namespace AirfixDogfighter.UI
             return SuppressedLights.Count > 0 && SuppressedLights.Contains(light);
         }
 
+        /// <summary>Efekt bütçesi: patlama / kıvılcım / duman parçacık sayıları ve havuz kapasitesi bu oranla çarpılır.</summary>
+        public static float ParticleBudget
+        {
+            get
+            {
+                switch (GameSettings.GraphicsQuality)
+                {
+                    case 0: return 0.4f;
+                    case 1: return 0.65f;
+                    default: return 1f;
+                }
+            }
+        }
+
+        /// <summary>Patlama anlık nokta ışıkları (Düşük'te kapalı: her biri ek bir ışık geçişi demek).</summary>
+        public static bool ExplosionLights => GameSettings.GraphicsQuality > 0;
+
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
         private static void Initialize()
         {
             LightShadowOriginals.Clear();
-            BloomOriginals.Clear();
-            BloomHqOriginals.Clear();
-            VignetteOriginals.Clear();
+            PostOriginals.Clear();
             SuppressedLights.Clear();
             _ambientBoosted = false;
             _asset = null;
@@ -291,9 +309,7 @@ namespace AirfixDogfighter.UI
             if (mode == LoadSceneMode.Single)
             {
                 LightShadowOriginals.Clear();
-                BloomOriginals.Clear();
-                BloomHqOriginals.Clear();
-                VignetteOriginals.Clear();
+                PostOriginals.Clear();
                 SuppressedLights.Clear();   // yeni sahnenin ışıkları + RenderSettings
                 _ambientBoosted = false;
             }
@@ -314,41 +330,46 @@ namespace AirfixDogfighter.UI
                 _origScale = urp.renderScale;
                 _origMsaa = urp.msaaSampleCount;
                 _origShadowDistance = urp.shadowDistance;
+                _origShadowRes = urp.mainLightShadowmapResolution;
                 _origMainShadows = urp.supportsMainLightShadows;
                 _origSoftShadows = urp.supportsSoftShadows;
+                _origAdditionalShadows = urp.supportsAdditionalLightShadows;
                 _origHdr = urp.supportsHDR;
             }
 
             switch (q)
             {
                 case 0:
-                    urp.renderScale = 0.72f;
+                    urp.renderScale = 0.6f;
                     urp.msaaSampleCount = 1;
-                    SetShadowFlags(urp, false, false);
+                    SetShadowFlags(urp, false, false, false);
                     urp.supportsHDR = false;          // Düşük: HDR kapalı (mobil bant genişliği)
                     break;
                 case 1:
-                    urp.renderScale = 0.85f;
+                    urp.renderScale = 0.78f;
                     urp.msaaSampleCount = 2;
-                    urp.shadowDistance = 60f;
-                    SetShadowFlags(urp, true, _origSoftShadows);
-                    urp.supportsHDR = true;
+                    urp.shadowDistance = Mathf.Min(_origShadowDistance, 60f);
+                    urp.mainLightShadowmapResolution = 1024;
+                    SetShadowFlags(urp, true, false, false);   // yalnızca ana yönlü ışık gölgesi
+                    urp.supportsHDR = _origHdr;
                     break;
                 default:
-                    urp.renderScale = 1f;
-                    urp.msaaSampleCount = 4;
-                    urp.shadowDistance = 100f;
-                    SetShadowFlags(urp, true, _origSoftShadows);
-                    urp.supportsHDR = true;
+                    urp.renderScale = 0.95f;
+                    urp.msaaSampleCount = Mathf.Max(_origMsaa, 4);
+                    urp.shadowDistance = Mathf.Max(_origShadowDistance, 100f);
+                    urp.mainLightShadowmapResolution = _origShadowRes;
+                    SetShadowFlags(urp, _origMainShadows, _origSoftShadows, _origAdditionalShadows);
+                    urp.supportsHDR = _origHdr;
                     break;
             }
         }
 
-        private static void SetShadowFlags(UniversalRenderPipelineAsset urp, bool main, bool soft)
+        private static void SetShadowFlags(UniversalRenderPipelineAsset urp, bool main, bool soft, bool additional)
         {
-            // URP'de bu özelliklerin setter'ı internal; serileştirilmiş alanlar yansımayla yazılır (yalnızca ayar değişince).
+            // URP'de bu özelliklerin setter'ı yok; serileştirilmiş alanlar yansımayla yazılır (yalnızca ayar değişince).
             if (MainShadowsField != null) MainShadowsField.SetValue(urp, main);
             if (SoftShadowsField != null) SoftShadowsField.SetValue(urp, soft);
+            if (AdditionalShadowsField != null) AdditionalShadowsField.SetValue(urp, additional);
         }
 
         private static void RestoreAsset()
@@ -357,7 +378,8 @@ namespace AirfixDogfighter.UI
             _asset.renderScale = _origScale;
             _asset.msaaSampleCount = _origMsaa;
             _asset.shadowDistance = _origShadowDistance;
-            SetShadowFlags(_asset, _origMainShadows, _origSoftShadows);
+            _asset.mainLightShadowmapResolution = _origShadowRes;
+            SetShadowFlags(_asset, _origMainShadows, _origSoftShadows, _origAdditionalShadows);
             _asset.supportsHDR = _origHdr;
             _asset = null;
         }
@@ -416,7 +438,7 @@ namespace AirfixDogfighter.UI
             return (b.range * b.intensity).CompareTo(a.range * a.intensity);
         }
 
-        /// <summary>Düşük: ortam ışığı (Flat/Trilight renkleri ve Skybox şiddeti) ×1.15; diğer seviyelerde özgün değer.</summary>
+        /// <summary>Düşük: ortam ışığı (Flat/Trilight renkleri ve Skybox şiddeti) ×1.2; diğer seviyelerde özgün değer.</summary>
         private static void ApplyAmbient(bool low)
         {
             if (low == _ambientBoosted) return;
@@ -447,58 +469,38 @@ namespace AirfixDogfighter.UI
             return new Color(c.r * LowAmbientBoost, c.g * LowAmbientBoost, c.b * LowAmbientBoost, c.a);
         }
 
-        /// <summary>Düşük'te: yönlü ışık gölgesi kapalı (asset alanı yazılamasa da garanti), Bloom ×0.5 (düşük kalite filtre), Vignette ×0.6.</summary>
+        /// <summary>Işık gölgeleri (seviyeye göre), ikincil ışık bütçesi, ortam ışığı ve kamera post-processing'i.</summary>
         private static void ApplyScene(int q)
         {
             bool low = q == 0;
 
-            Light[] lights = Object.FindObjectsByType<Light>(FindObjectsSortMode.None);
+            Light[] lights = Object.FindObjectsByType<Light>(FindObjectsInactive.Exclude);
             for (int i = 0; i < lights.Length; i++)
             {
                 Light l = lights[i];
-                if (l.type != LightType.Directional) continue;
                 if (!LightShadowOriginals.TryGetValue(l, out LightShadows original))
                 {
                     original = l.shadows;
                     LightShadowOriginals[l] = original;
                 }
-                l.shadows = low ? LightShadows.None : original;
+                bool keep = q >= 2 || (q == 1 && l.type == LightType.Directional);   // Orta: yalnızca yönlü ışık gölgesi
+                l.shadows = keep ? original : LightShadows.None;
             }
 
             ApplySecondaryLights(low, lights);
             ApplyAmbient(low);
 
-            if (!low && BloomOriginals.Count == 0 && VignetteOriginals.Count == 0) return;   // yumuşatılmış bir şey yok
-
-            Volume[] volumes = Object.FindObjectsByType<Volume>(FindObjectsSortMode.None);
-            for (int i = 0; i < volumes.Length; i++)
+            // Düşük: post-processing (Bloom / Vignette / tonemapping) geçişi tamamen kapalı — yalnızca yoğunluğu kısmaktan ucuz
+            Camera[] cameras = Object.FindObjectsByType<Camera>(FindObjectsInactive.Exclude);
+            for (int i = 0; i < cameras.Length; i++)
             {
-                Volume v = volumes[i];
-                if (v.sharedProfile == null) continue;
-                VolumeProfile profile = v.profile;   // çalışma anı kopyası: profil asset'i değişmez
-
-                if (profile.TryGet(out Bloom bloom))
+                if (!cameras[i].TryGetComponent(out UniversalAdditionalCameraData data)) continue;
+                if (!PostOriginals.TryGetValue(data, out bool originalPost))
                 {
-                    if (!BloomOriginals.TryGetValue(bloom, out float bloomIntensity))
-                    {
-                        bloomIntensity = bloom.intensity.value;
-                        BloomOriginals[bloom] = bloomIntensity;
-                        BloomHqOriginals[bloom] = bloom.highQualityFiltering.value;
-                    }
-                    bloom.intensity.value = low ? bloomIntensity * 0.5f : bloomIntensity;
-                    bloom.highQualityFiltering.overrideState = true;
-                    bloom.highQualityFiltering.value = !low && BloomHqOriginals[bloom];
+                    originalPost = data.renderPostProcessing;
+                    PostOriginals[data] = originalPost;
                 }
-
-                if (profile.TryGet(out Vignette vignette))
-                {
-                    if (!VignetteOriginals.TryGetValue(vignette, out float vignetteIntensity))
-                    {
-                        vignetteIntensity = vignette.intensity.value;
-                        VignetteOriginals[vignette] = vignetteIntensity;
-                    }
-                    vignette.intensity.value = low ? vignetteIntensity * 0.6f : vignetteIntensity;
-                }
+                data.renderPostProcessing = !low && originalPost;
             }
         }
     }

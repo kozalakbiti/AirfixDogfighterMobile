@@ -65,7 +65,7 @@ namespace AirfixDogfighter.Level
             main.loop = true;
             main.playOnAwake = true;
             main.simulationSpace = ParticleSystemSimulationSpace.World;
-            main.maxParticles = 150;
+            main.maxParticles = Mathf.Max(20, Mathf.RoundToInt(150 * AirfixDogfighter.UI.GraphicsQualityApplier.ParticleBudget));   // mobil bütçe
             main.startSpeed = new ParticleSystem.MinMaxCurve(10f, 16f);
             main.startLifetime = height / 13f;
             main.startSize = new ParticleSystem.MinMaxCurve(0.15f, 0.35f);

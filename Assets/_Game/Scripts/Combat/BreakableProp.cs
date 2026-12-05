@@ -401,6 +401,9 @@ namespace AirfixDogfighter.Combat
             return count;
         }
 
+        /// <summary>Bu ad oyun başında kırılabilir eşyaya dönüştürülür mü? (Editör: static batching'den hariç tutmak için.)</summary>
+        public static bool IsBreakableName(string name) => NameMatches(name);
+
         /// <summary>Renderer'dan 3 üst seviyeye kadar adı anahtar kelime içeren en üstteki obje.</summary>
         private static Transform FindPropRoot(Transform t)
         {

@@ -59,8 +59,8 @@ namespace AirfixDogfighter.UI
 
         [Header("Renkler")]
         [SerializeField] private Color _accentColor = new Color(0.55f, 1f, 0.75f, 0.9f);
-        [Tooltip("Auto-aim bir hedefe yöneldiğinde nişangah rengi.")]
-        [SerializeField] private Color _lockColor = new Color(1f, 0.3f, 0.25f, 0.95f);
+        [Tooltip("Hedefe kilitlenince nişangah rengi (parlak kırmızı/turuncu). Eski _lockColor sahnede kayıtlıydı: yeni ad = yeni varsayılan.")]
+        [SerializeField] private Color _lockedColor = new Color(1f, 0.36f, 0.06f, 1f);
         [SerializeField] private Color _fireColor = new Color(1f, 0.25f, 0.2f, 1f);
         [SerializeField] private Color _rocketColor = new Color(1f, 0.85f, 0.2f, 1f);
         [SerializeField] private Color _recoverColor = new Color(0.75f, 0.75f, 0.8f, 1f);
@@ -234,6 +234,8 @@ namespace AirfixDogfighter.UI
         private int _lastSpeed = int.MinValue;
         private bool _lastBoosting;
         private bool _lastLocked;
+        private Image _lockGlow;
+        private TMPro.TMP_Text _lockLabel;
         private bool _lastRocketPressed;
         private bool _lastRecoverPressed;
         private bool _lastRocketReady = true;
@@ -546,9 +548,12 @@ namespace AirfixDogfighter.UI
             if (locked != _lastLocked)
             {
                 _lastLocked = locked;
-                Color color = locked ? _lockColor : _accentColor;
+                Color color = locked ? _lockedColor : _accentColor;
                 for (int i = 0; i < _crosshairImages.Length; i++) _crosshairImages[i].color = color;
                 _crosshair.localScale = locked ? new Vector3(0.85f, 0.85f, 1f) : Vector3.one;
+                // "Kilitlendi" geri bildirimi: dış parıltı halkası + KİLİTLENDİ yazısı (yalnızca durum değişince)
+                _lockGlow.enabled = locked;
+                _lockLabel.enabled = locked;
             }
         }
 
@@ -1055,6 +1060,15 @@ namespace AirfixDogfighter.UI
                 CreateImage("TickT", _crosshair, center, new Vector2(0f, tickOffset), verticalTick, _solidSprite, _accentColor),
                 CreateImage("TickB", _crosshair, center, new Vector2(0f, -tickOffset), verticalTick, _solidSprite, _accentColor)
             };
+
+            // Kilit parıltısı (nişangah renginden bağımsız, yarı saydam turuncu, daha büyük halka) + "KİLİTLENDİ" etiketi
+            _lockGlow = CreateImage("LockGlow", _crosshair, center, Vector2.zero, new Vector2(s * 1.55f, s * 1.55f), _thinRingSprite,
+                new Color(_lockedColor.r, _lockedColor.g, _lockedColor.b, 0.55f));
+            _lockGlow.enabled = false;
+            _lockLabel = UiFactory.MakeText(_crosshair, "LockLabel", "KİLİTLENDİ", 18, _lockedColor, TextAnchor.MiddleCenter, center,
+                new Vector2(0f, -(s * 0.78f + 14f)), new Vector2(180f, 26f));
+            _lockLabel.textWrappingMode = TMPro.TextWrappingModes.NoWrap;
+            _lockLabel.enabled = false;
         }
 
         // ---------------------------------------------------------------- Kokpit alt paneli (kurulumda bir kez)
