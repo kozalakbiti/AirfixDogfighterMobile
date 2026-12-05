@@ -26,7 +26,8 @@ namespace AirfixDogfighter.UI
     /// Seçili uçak modelini (Spitfire / Zero / P-38) yükler. Prosedürel maket modeli gizlenir, model ölçeklenip hizalanır,
     /// animator / script / collider'ları sökülür (uçuş fiziği kökteki collider ve AircraftController'da kalır),
     /// pervaneler döndürülür ve silah çıkışları (muzzle) modele göre taşınır.
-    /// Savaş sahnesinde açılışta GameSettings.PlaneModel uygulanır; ana menüde MainMenuController Show() çağırır.
+    /// Savaş sahnesinde açılışta GameSettings.PlaneModel uygulanır ve uçağın PlaneStats kademeleri AircraftController'a
+    /// aktarılır (hız, manevra, yakıt deposu, zırh); ana menüde MainMenuController Show() çağırır.
     /// </summary>
     public sealed class PlaneModelSelector : MonoBehaviour
     {
@@ -65,6 +66,8 @@ namespace AirfixDogfighter.UI
             if (Count == 0) return;
             index = Mathf.Clamp(index, 0, Count - 1);
             if (index == _current) return;
+            // Savaş sahnesi: seçili uçağın hız / kontrol / yakıt / zırh kademeleri uçuşa uygulanır (ana menüde _aircraft yok)
+            if (_aircraft != null) _aircraft.ApplyPlaneStats(PlaneStats.ForModel(index));
 
             if (_current >= 0 && _instances[_current] != null) _instances[_current].SetActive(false);
             _current = index;

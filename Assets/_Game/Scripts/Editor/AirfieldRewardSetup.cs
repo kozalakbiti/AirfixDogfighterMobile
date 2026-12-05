@@ -16,7 +16,7 @@ namespace AirfixDogfighter.EditorTools
     ///  • Materyaller: MiniatureAirfield.fbx ve Pickup_*.fbx gömülü materyalleri Assets/_Game/Materials/{Airfield,Pickups} altında
     ///    URP Lit'e çevrilir (doku, metalik/pürüzsüzlük, emission, saydam cam) ve FBX'e remap edilir.
     ///  • Ödüller: Resources/AirfixRewardModels.asset (RewardModelLibrary) doldurulur → yıldız/Mihver haçı taşıyıcıları ile
-    ///    Tamir/Yakıt kutuları çalışma anında bu modelleri kullanır.
+    ///    Tamir/Yakıt/Cephane kutuları çalışma anında bu modelleri kullanır ("Airfix/11" yalnızca bu adımı sahnesiz çalıştırır).
     ///  • Sahne: çalışma odasındaki "Airfix_LibraryRunway" objesinin YALNIZCA içeriği (eski düz siyah karton pist) maket hava
     ///    üssüyle değiştirilir; konum/yön korunur. Pist BoxCollider'ı tek parça ve asfalt üst yüzeyinde (tekerlek takılmaz);
     ///    hangar kabuğu/kum torbaları/variller MeshCollider, kule BoxCollider; çizgi, lamba, rüzgâr tulumu collider'sız.
@@ -84,7 +84,15 @@ namespace AirfixDogfighter.EditorTools
             { "Pickup_Steel", new MatSpec(1f, 0.7f, emission: 0.001f) },
             { "Pickup_DarkMetal", new MatSpec(0.8f, 0.6f, emission: 0.001f) },
             { "Pickup_CaseKhaki", new MatSpec(0f, 0.3f, emission: 0.001f) },
+            // Cephane sandığı (Pickup_Ammo.fbx): koyu askeri yeşil boyalı ahşap + metal köşebent, pirinç kilit, sarı şerit/roket ikonu
+            { "Pickup_AmmoOlive", new MatSpec(0f, 0.3f, "Pickup_AmmoOlive", emission: 0.001f) },
+            { "Pickup_AmmoOliveMetal", new MatSpec(0.7f, 0.5f, emission: 0.001f, color: new Color(0.11f, 0.13f, 0.08f)) },
+            { "Pickup_Brass", new MatSpec(1f, 0.72f, emission: 0.001f, color: new Color(0.85f, 0.62f, 0.26f)) },
+            { "Pickup_AmmoYellow", new MatSpec(0f, 0.5f, emission: 0.35f, color: new Color(0.98f, 0.78f, 0.1f)) },
+            { "Pickup_Copper", new MatSpec(1f, 0.65f, emission: 0.001f, color: new Color(0.8f, 0.4f, 0.22f)) },
         };
+
+        private static readonly string[] PickupModelNames = { "Pickup_Star", "Pickup_AxisCross", "Pickup_Fuel", "Pickup_Repair", "Pickup_Ammo" };
 
         // ================================================================ Menü
 
@@ -99,7 +107,7 @@ namespace AirfixDogfighter.EditorTools
             }
 
             string mats = ConvertFbxMaterials(AirfieldFbx, AirfieldMaterialFolder, AirfieldSpecs);
-            foreach (string n in new[] { "Pickup_Star", "Pickup_AxisCross", "Pickup_Fuel", "Pickup_Repair" })
+            foreach (string n in PickupModelNames)
             {
                 mats += "; " + ConvertFbxMaterials(ModelsFolder + "/" + n + ".fbx", PickupMaterialFolder, PickupSpecs);
             }
@@ -115,6 +123,21 @@ namespace AirfixDogfighter.EditorTools
             bool saved = EditorSceneManager.SaveScene(scene);
             Debug.Log("[Airfix] Maket hava üssü ve 3D ödüller:\n  Materyaller: " + mats + "\n  Ödül kütüphanesi: " + library +
                       "\n  Sahne: " + airfield + "\n" + (saved ? "Kaydedildi: " + scene.path : "KAYDEDİLEMEDİ: " + scene.path));
+        }
+
+        /// <summary>
+        /// Yalnızca 3D ödül modellerini yeniler (Pickup_*.fbx materyalleri + Resources/AirfixRewardModels.asset); sahneye
+        /// dokunmaz. Yeni Pickup_Ammo (cephane sandığı) gibi bir model eklendiğinde hava üssünü yeniden kurmadan çalıştırılır.
+        /// </summary>
+        [MenuItem("Airfix/11. 3D Ödül Modellerini Yenile (Cephane Sandığı)", false, 11)]
+        public static void RefreshRewardModels()
+        {
+            string mats = "";
+            foreach (string n in PickupModelNames)
+            {
+                mats += (mats.Length > 0 ? "; " : "") + ConvertFbxMaterials(ModelsFolder + "/" + n + ".fbx", PickupMaterialFolder, PickupSpecs);
+            }
+            Debug.Log("[Airfix] 3D ödül modelleri:\n  Materyaller: " + mats + "\n  Ödül kütüphanesi: " + BuildRewardLibrary());
         }
 
         // ================================================================ Materyaller
@@ -200,7 +223,7 @@ namespace AirfixDogfighter.EditorTools
 
             var so = new SerializedObject(library);
             var report = new List<string>();
-            foreach (var pair in new[] { ("_star", "Pickup_Star"), ("_axisCross", "Pickup_AxisCross"), ("_fuel", "Pickup_Fuel"), ("_repair", "Pickup_Repair") })
+            foreach (var pair in new[] { ("_star", "Pickup_Star"), ("_axisCross", "Pickup_AxisCross"), ("_fuel", "Pickup_Fuel"), ("_repair", "Pickup_Repair"), ("_ammo", "Pickup_Ammo") })
             {
                 var model = AssetDatabase.LoadAssetAtPath<GameObject>(ModelsFolder + "/" + pair.Item2 + ".fbx");
                 MeshFilter filter = model != null ? model.GetComponentInChildren<MeshFilter>(true) : null;

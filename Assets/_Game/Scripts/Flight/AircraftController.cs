@@ -234,6 +234,44 @@ namespace AirfixDogfighter.Flight
             _groundNormal = Vector3.up;
         }
 
+        // ApplyPlaneStats için sahnedeki (Inspector) taban değerler; ilk çağrıda bir kez saklanır
+        private bool _baseCached;
+        private float _baseCruise, _baseBoost, _baseBrake, _baseMin, _basePitch, _baseRoll, _baseTurn, _baseYawAssist;
+        private float _baseFuelFull, _baseFuelIdle, _baseHealth;
+
+        /// <summary>
+        /// Seçili uçağın 4 kademeli özelliklerini uygular (PlaneModelSelector açılışta bir kez çağırır): sahnedeki taban
+        /// değerler × kademe çarpanı. Tekrar çağrılabilir (çarpanlar birikmez). Can ve hız yeni değerlerle sıfırlanır;
+        /// yakıt oranı (dolu depo = 1) korunur, depo süresi değişir.
+        /// </summary>
+        public void ApplyPlaneStats(PlaneStats stats)
+        {
+            if (!_baseCached)
+            {
+                _baseCruise = _cruiseSpeed; _baseBoost = _boostSpeed; _baseBrake = _brakeSpeed; _baseMin = _minSpeed;
+                _basePitch = _pitchRate; _baseRoll = _maxRollRate; _baseTurn = _turnRate; _baseYawAssist = _inputYawAssist;
+                _baseFuelFull = _fuelDurationFullThrottle; _baseFuelIdle = _fuelDurationIdle; _baseHealth = _maxHealth;
+                _baseCached = true;
+            }
+
+            float speed = stats.SpeedMultiplier, control = stats.ControlMultiplier, fuel = stats.FuelMultiplier;
+            _cruiseSpeed = _baseCruise * speed;
+            _boostSpeed = _baseBoost * speed;
+            _brakeSpeed = _baseBrake * speed;
+            _minSpeed = _baseMin * speed;
+            _pitchRate = _basePitch * control;
+            _maxRollRate = _baseRoll * control;
+            _turnRate = _baseTurn * control;
+            _inputYawAssist = _baseYawAssist * control;
+            _fuelDurationFullThrottle = _baseFuelFull * fuel;
+            _fuelDurationIdle = _baseFuelIdle * fuel;
+            _maxHealth = _baseHealth * stats.ArmorMultiplier;
+
+            _health = _maxHealth;
+            if (_currentSpeed > 0f) _currentSpeed = _cruiseSpeed;   // pistte (hız 0) başlıyorsa dokunulmaz
+            HealthChanged?.Invoke(_health, _maxHealth);
+        }
+
         /// <summary>Yakıt paketi: depoyu en fazla %100'e doldurur (amount01 = 1 → tam depo). Normal hız geri gelir.</summary>
         public void Refuel(float amount01)
         {

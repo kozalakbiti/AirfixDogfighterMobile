@@ -30,6 +30,7 @@ namespace AirfixDogfighter.Combat
         [SerializeField] private Entry _axisCross;
         [SerializeField] private Entry _fuel;
         [SerializeField] private Entry _repair;
+        [SerializeField] private Entry _ammo;
 
         public Entry Star => _star;
         public Entry AxisCross => _axisCross;
@@ -55,13 +56,17 @@ namespace AirfixDogfighter.Combat
             return s_cached;
         }
 
-        /// <summary>Kutu türünün modeli (Tamir → tamir çantası, Yakıt → bidon). Cephane / Süper silah modeli yok → false.</summary>
+        /// <summary>
+        /// Kutu türünün modeli (Tamir → tamir çantası, Yakıt → bidon, Cephane → yeşil askeri cephane sandığı).
+        /// Süper silah modeli yok → false (eski Airfix kutusu).
+        /// </summary>
         public bool TryGet(AirfixPickupKind kind, out Entry entry)
         {
             switch (kind)
             {
                 case AirfixPickupKind.Repair: entry = _repair; break;
                 case AirfixPickupKind.Fuel: entry = _fuel; break;
+                case AirfixPickupKind.Rockets: entry = _ammo; break;
                 default: entry = default; break;
             }
             return entry.IsValid;

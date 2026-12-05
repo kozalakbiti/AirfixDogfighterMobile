@@ -309,7 +309,8 @@ namespace AirfixDogfighter.Combat
             _visual.gameObject.layer = IgnoreRaycastLayer;
             _pulseColor = _color;
 
-            // Blender modeli (Tamir: kızıl haçlı tamir çantası, Yakıt: kırmızı askeri bidon); yoksa / diğer türlerde Airfix kutusu
+            // Blender modeli (Tamir: kızıl haçlı tamir çantası, Yakıt: kırmızı askeri bidon, Cephane: pirinç kilitli, mermi şeritli
+            // yeşil cephane sandığı); yoksa / Süper silahta Airfix kutusu
             RewardModelLibrary library = RewardModelLibrary.Load();
             if (library != null && library.TryGet(_kind, out RewardModelLibrary.Entry entry))
             {

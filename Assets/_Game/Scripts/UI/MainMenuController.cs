@@ -1,3 +1,4 @@
+using AirfixDogfighter.Flight;
 using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
@@ -8,8 +9,9 @@ namespace AirfixDogfighter.UI
     /// Maketçi çalışma masası ana menüsü. 3D istasyonlar (MainMenuStation) tıklanınca:
     ///  • OYNA / GÖREVLER → koyu cam mod seçim penceresi: HİKAYE GÖREVİ (4 bölüm) ya da SERBEST UÇUŞ (tüm kapılar açık,
     ///    zamansız); seçilen mod GameSettings.Mode (PlayerPrefs) ile savaş sahnesine aktarılır ve sahne yüklenir,
-    ///  • UÇAK &amp; BOYA → kamera maket uçağa yakınlaşır; 3 uçak modelinden (Spitfire / Zero / P-38) ve 3 boya deseninden
-    ///    biri seçilir (ikisi de PlayerPrefs'e kaydedilir),
+    ///  • UÇAK &amp; BOYA → kamera maket uçağa yakınlaşır; 6 uçak modelinden ve 3 boya deseninden biri seçilir (ikisi de
+    ///    PlayerPrefs'e kaydedilir). Sol alttaki stat kartı seçili uçağın HIZ / KONTROL / YAKIT / ZIRH kademelerini (1–4,
+    ///    PlaneStats) gösterir; aynı kademeler savaş sahnesinde uçuşa uygulanır,
     ///  • AYARLAR → ses seviyesi ve kontrol ayarları penceresi.
     /// Arayüz Awake'te bir kez kodla kurulur; Update yalnızca kamera geçişi sürerken çalışır.
     /// </summary>
@@ -39,9 +41,29 @@ namespace AirfixDogfighter.UI
         private float _moveTime = -1f;
         private Quaternion _planeStartRotation;
 
-        private GameObject _hint, _modePanel, _paintPanel, _settingsPanel, _loading;
+        private GameObject _hint, _modePanel, _paintPanel, _statsPanel, _settingsPanel, _loading;
         private readonly Image[] _schemeFrames = new Image[3];
         private readonly Image[] _modelFrames = new Image[6];
+
+        // UÇAK & BOYA stat paneli: 4 özellik × 4 kademe (Airfix Dogfighter tarzı dolu/boş bloklar)
+        private const int StatCount = 4;
+        private static readonly string[] StatLabels = { "HIZ", "KONTROL", "YAKIT", "ZIRH" };
+        private static readonly Color[] StatColors =
+        {
+            new Color(0.95f, 0.45f, 0.18f), new Color(0.35f, 0.72f, 1f), new Color(0.42f, 0.86f, 0.34f), new Color(0.93f, 0.7f, 0.3f)
+        };
+        private static readonly Color StatEmpty = new Color(0.2f, 0.24f, 0.31f, 0.9f);
+        private static readonly string[] PlaneNotes =
+        {
+            "Çok çevik av uçağı, kısa menzil",
+            "Keskin dönüş, uzun menzil, ince gövde",
+            "Çift motorlu ve dengeli, geniş dönüş",
+            "En hızlı avcı, uzun menzil, hafif zırh",
+            "Hızlı ve sağlam, ağır dönüşlü",
+            "Yavaş ama zırhlı, büyük yakıt deposu"
+        };
+        private readonly Image[] _statPips = new Image[StatCount * PlaneStats.MaxLevel];
+        private TMP_Text _statName, _statNote;
         private TMP_Text _schemeLabel, _volumeValue, _sensitivityValue;
         private Toggle _invertToggle, _gyroToggle;
         private Image[] _qualityButtons;
@@ -66,6 +88,7 @@ namespace AirfixDogfighter.UI
             if (_modelSelector != null) _modelSelector.Show(GameSettings.PlaneModel);
             if (_modelPlane != null) _modelPlane.Apply(GameSettings.PlanePaint);
             RefreshScheme(GameSettings.PlanePaint);
+            RefreshStats(GameSettings.PlaneModel);
         }
 
         private void Update()
@@ -98,6 +121,7 @@ namespace AirfixDogfighter.UI
                     _state = MenuState.Paint;
                     _hint.SetActive(false);
                     _paintPanel.SetActive(true);
+                    _statsPanel.SetActive(true);
                     MoveCamera(_paintPose);
                     break;
                 case MainMenuStationKind.Settings:
@@ -122,6 +146,7 @@ namespace AirfixDogfighter.UI
             _state = MenuState.Idle;
             _modePanel.SetActive(false);
             _paintPanel.SetActive(false);
+            _statsPanel.SetActive(false);
             _settingsPanel.SetActive(false);
             _hint.SetActive(true);
         }
@@ -162,6 +187,25 @@ namespace AirfixDogfighter.UI
             GameSettings.Save();
             if (_modelSelector != null) _modelSelector.Show(index);
             RefreshScheme(GameSettings.PlanePaint);
+            RefreshStats(index);
+        }
+
+        /// <summary>Stat kartı: uçak adı, kısa not ve 4 × 4 kademe bloğu (yalnızca seçim değişince).</summary>
+        private void RefreshStats(int model)
+        {
+            if (_statName == null) return;
+            PlaneStats s = PlaneStats.ForModel(model);
+            _statName.text = GameSettings.PlaneModelNames[Mathf.Clamp(model, 0, GameSettings.PlaneModelNames.Length - 1)];
+            _statNote.text = PlaneNotes[Mathf.Clamp(model, 0, PlaneNotes.Length - 1)];
+            int[] levels = { s.Speed, s.Control, s.Fuel, s.Armor };
+            for (int row = 0; row < StatCount; row++)
+            {
+                for (int pip = 0; pip < PlaneStats.MaxLevel; pip++)
+                {
+                    Image img = _statPips[row * PlaneStats.MaxLevel + pip];
+                    if (img != null) img.color = pip < levels[row] ? StatColors[row] : StatEmpty;
+                }
+            }
         }
 
         /// <summary>Seçim çerçevelerini ve "Seçili: uçak • desen" etiketini günceller (yalnızca seçim değişince).</summary>
@@ -199,6 +243,7 @@ namespace AirfixDogfighter.UI
 
             BuildModePanel(canvas);
             BuildPaintPanel(safe);
+            BuildStatsPanel(safe);
             BuildSettingsPanel(canvas);
 
             Image loading = UiFactory.MakeFill(canvas, "Loading", new Color(0.04f, 0.05f, 0.07f, 0.88f));
@@ -327,6 +372,45 @@ namespace AirfixDogfighter.UI
             if (backLabel != null) backLabel.richText = false;
             _paintPanel = panel.gameObject;
             _paintPanel.SetActive(false);
+        }
+
+        /// <summary>
+        /// UÇAK &amp; BOYA stat kartı (sol alt, boya panelinin karşısı; ortadaki maket uçağı kapatmaz): başlık, uçak adı, kısa not
+        /// ve HIZ / KONTROL / YAKIT / ZIRH satırlarında 4'er kademe bloğu. Renkleri RefreshStats verir.
+        /// </summary>
+        private void BuildStatsPanel(RectTransform safe)
+        {
+            const float w = 560f, h = 420f, pad = 28f;
+            var bottomLeft = new Vector2(0f, 0f);
+            Image panel = UiFactory.MakeImage(safe, "StatsPanel", bottomLeft, new Vector2(24f + w * 0.5f, 24f + h * 0.5f), new Vector2(w, h), UiFactory.Glass);
+            UiFactory.AddFrame(panel);
+            Transform p = panel.transform;
+            var top = new Vector2(0.5f, 1f);
+            float inner = w - pad * 2f;
+
+            UiFactory.MakeText(p, "Title", "UÇAK ÖZELLİKLERİ", 30, UiFactory.Muted, TextAnchor.MiddleLeft, top, new Vector2(0f, -(pad + 16f)), new Vector2(inner, 36f));
+            _statName = UiFactory.MakeText(p, "Name", "", 40, UiFactory.Gold, TextAnchor.MiddleLeft, top, new Vector2(0f, -(pad + 60f)), new Vector2(inner, 52f));
+            _statNote = UiFactory.MakeText(p, "Note", "", 24, UiFactory.Cream, TextAnchor.MiddleLeft, top, new Vector2(0f, -(pad + 102f)), new Vector2(inner, 34f), false);
+            UiFactory.MakeImage(p, "Rule", top, new Vector2(0f, -(pad + 128f)), new Vector2(inner, 2f), UiFactory.FrameGold);
+
+            const float labelW = 190f, pipW = 70f, pipH = 34f, pipGap = 10f, rowH = 56f;
+            float pipsLeft = -inner * 0.5f + labelW;   // panel merkezine göre
+            for (int row = 0; row < StatCount; row++)
+            {
+                float y = -(pad + 172f) - row * rowH;
+                UiFactory.MakeText(p, "Label_" + StatLabels[row], StatLabels[row], 30, UiFactory.Cream, TextAnchor.MiddleLeft, top,
+                    new Vector2(-inner * 0.5f + labelW * 0.5f, y), new Vector2(labelW, pipH + 8f));
+                for (int pip = 0; pip < PlaneStats.MaxLevel; pip++)
+                {
+                    float x = pipsLeft + pipW * 0.5f + pip * (pipW + pipGap);
+                    Image img = UiFactory.MakeImage(p, "Pip_" + row + "_" + pip, top, new Vector2(x, y), new Vector2(pipW, pipH), StatEmpty);
+                    img.raycastTarget = false;
+                    _statPips[row * PlaneStats.MaxLevel + pip] = img;
+                }
+            }
+            panel.raycastTarget = false;
+            _statsPanel = panel.gameObject;
+            _statsPanel.SetActive(false);
         }
 
         /// <summary>
