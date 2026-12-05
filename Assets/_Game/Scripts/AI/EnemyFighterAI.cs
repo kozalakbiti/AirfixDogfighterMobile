@@ -243,6 +243,7 @@ namespace AirfixDogfighter.AI
         private float _flashTimer;
         private float _fireTimer;
         private float _burstTimer;
+        private int _slotId;
         private bool _burstActive;
         private Vector2 _burstAimOffset;
         private int _muzzleIndex;
@@ -1371,6 +1372,19 @@ namespace AirfixDogfighter.AI
             if (_fireTimer > 0f) _fireTimer -= dt;
             if (_state != State.Attack || !PlayerAvailable) return;
 
+            Vector3 position = _transform.position;
+            Vector3 toLead = GetLeadPoint(position) - position;
+            float distance = toLead.magnitude;
+            if (distance > _fireRange || distance < 0.5f) return;
+
+            // Aynı anda en fazla 2-3 düşman ateş eder: sıra başkasındaysa uçak saldırı manevrasına devam eder, ateş etmez
+            if (_slotId == 0) _slotId = GetInstanceID();
+            if (!EnemyRules.TryAcquireFireSlot(_slotId))
+            {
+                _burstActive = false;
+                return;
+            }
+
             _burstTimer -= dt;
             if (_burstTimer <= 0f)
             {
@@ -1380,10 +1394,6 @@ namespace AirfixDogfighter.AI
             }
             if (!_burstActive) return;
 
-            Vector3 position = _transform.position;
-            Vector3 toLead = GetLeadPoint(position) - position;
-            float distance = toLead.magnitude;
-            if (distance > _fireRange || distance < 0.5f) return;
             if (Vector3.Angle(_transform.forward, toLead) > _fireAngle) return;
 
             if (_fireTimer <= 0f)

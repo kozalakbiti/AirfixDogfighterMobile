@@ -49,10 +49,10 @@ namespace AirfixDogfighter.AI
             Quaternion target = Quaternion.LookRotation(flat.normalized, Vector3.up);
             CachedTransform.rotation = Quaternion.RotateTowards(CachedTransform.rotation, target, _turnRate * dt);
 
-            if (_fireTimer > 0f) return;
+            if (!HasFireSlot() || _fireTimer > 0f) return;
             if (Vector3.Angle(CachedTransform.forward, flat) > _aimTolerance) return;
 
-            _fireTimer = _fireInterval + Random.Range(-_fireIntervalJitter, _fireIntervalJitter);
+            _fireTimer = ScaleFireInterval(_fireInterval) + Random.Range(-_fireIntervalJitter, _fireIntervalJitter);
             Fire(origin, ApplyAimError((lead - origin).normalized, _aimError));
         }
 

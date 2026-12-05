@@ -38,6 +38,73 @@ namespace AirfixDogfighter.AI
             HuntPoint = Vector3.zero;
             HuntBounds = default;
             HasStairGate = false;
+            MaxShooters = DefaultMaxShooters;
+            for (int i = 0; i < SlotCapacity; i++)
+            {
+                _slotOwner[i] = 0;
+                _slotPrevOwner[i] = 0;
+            }
+        }
+
+        // ---------------------------------------------------------------- Atış sırası (aynı anda en fazla N ateş eden)
+
+        private const int SlotCapacity = 8;
+        public const int DefaultMaxShooters = 3;
+        /// <summary>Bir slotu sahibi aramayı bırakınca (menzil dışı / öldü) bu süre sonra boşalır.</summary>
+        private const float SlotLease = 0.6f;
+        /// <summary>Bir birim slotu en fazla bu kadar tutar; sonra sırayı bırakır (diğerleri ateş edebilsin).</summary>
+        private const float SlotHoldTime = 4.5f;
+        /// <summary>Sırayı bırakan birim aynı slotu bu süre boyunca yeniden alamaz.</summary>
+        private const float SlotRestTime = 3f;
+
+        private static readonly int[] _slotOwner = new int[SlotCapacity];
+        private static readonly float[] _slotLeaseEnd = new float[SlotCapacity];
+        private static readonly float[] _slotHoldEnd = new float[SlotCapacity];
+        private static readonly int[] _slotPrevOwner = new int[SlotCapacity];
+        private static readonly float[] _slotRestEnd = new float[SlotCapacity];
+
+        /// <summary>Aynı anda oyuncuya ateş edebilen en fazla düşman birimi sayısı (uçak + yer birimi toplamı; 1..8).</summary>
+        public static int MaxShooters { get; set; } = DefaultMaxShooters;
+
+        /// <summary>
+        /// Oyuncu menzildeyken her kare çağrılır (id = birimin InstanceID'si). true: bu birim şu an ateş edebilir.
+        /// false: slotlar dolu veya sırasını yeni bıraktı — nişan almaya / manevraya devam eder, ateş etmez.
+        /// Allocation yok; en fazla 8 elemanlı sabit dizi taranır.
+        /// </summary>
+        public static bool TryAcquireFireSlot(int id)
+        {
+            float now = Time.time;
+            int count = Mathf.Clamp(MaxShooters, 1, SlotCapacity);
+            int free = -1;
+
+            for (int i = 0; i < count; i++)
+            {
+                if (_slotOwner[i] == id)
+                {
+                    if (now < _slotHoldEnd[i])
+                    {
+                        _slotLeaseEnd[i] = now + SlotLease;
+                        return true;
+                    }
+
+                    // Süre doldu: sırayı bırak, bir süre bu slotu alamaz
+                    _slotOwner[i] = 0;
+                    _slotPrevOwner[i] = id;
+                    _slotRestEnd[i] = now + SlotRestTime;
+                    return false;
+                }
+
+                bool empty = _slotOwner[i] == 0 || now > _slotLeaseEnd[i];
+                bool resting = _slotPrevOwner[i] == id && now < _slotRestEnd[i];
+                if (free < 0 && empty && !resting) free = i;
+            }
+
+            if (free < 0) return false;
+
+            _slotOwner[free] = id;
+            _slotLeaseEnd[free] = now + SlotLease;
+            _slotHoldEnd[free] = now + SlotHoldTime;
+            return true;
         }
 
         public static void SetStairGate(Vector3 upper, Vector3 lower, float floorSplitY)
@@ -88,6 +155,13 @@ namespace AirfixDogfighter.AI
         [SerializeField] protected float _bulletDamage = 3f;
         [SerializeField] protected float _bulletLifetime = 1.2f;
         [SerializeField] protected float _spreadAngle = 2f;
+        [Header("Ateş dengesi")]
+        [Tooltip("Alt sınıfların atış aralığı (fireInterval) bu çarpanla uzatılır: oyuncuya kaçma / manevra payı.")]
+        [SerializeField] private float _fireIntervalScale = 1.35f;
+        [Tooltip("Her mermiye eklenen ek isabet sapması (derece); _spreadAngle ile toplanır.")]
+        [SerializeField] private float _extraSpread = 1.5f;
+        [Tooltip("Açıkken birim yalnızca EnemyRules atış slotu alabildiğinde ateş eder (aynı anda en fazla 2-3 ateş eden).")]
+        [SerializeField] private bool _useFireSlots = true;
         [SerializeField] private int _bulletPoolSize = 12;
         [SerializeField] private float _tracerLength = 1.6f;
         [SerializeField] private float _tracerWidth = 0.14f;
@@ -112,6 +186,7 @@ namespace AirfixDogfighter.AI
         private float _respawnTimer;
         private bool _alive = true;
         private bool _registered;
+        private int _slotId;
 
         public bool IsAlive => _alive;
         public Vector3 AimPoint => CachedTransform.TransformPoint(_localAimOffset);
@@ -124,6 +199,7 @@ namespace AirfixDogfighter.AI
         protected virtual void Awake()
         {
             CachedTransform = transform;
+            _slotId = GetInstanceID();
             _spawnPosition = CachedTransform.position;
             _spawnRotation = CachedTransform.rotation;
 
@@ -257,11 +333,26 @@ namespace AirfixDogfighter.AI
             return position + velocity * time;
         }
 
+        /// <summary>Atış aralığını denge çarpanıyla uzatır (tank / uçaksavar / asker).</summary>
+        protected float ScaleFireInterval(float interval)
+        {
+            return interval * Mathf.Max(1f, _fireIntervalScale);
+        }
+
+        /// <summary>
+        /// Oyuncu menzildeyken her kare çağrılmalı: atış sırası bu birimdeyse true. Değilse birim nişan alır ama ateş etmez.
+        /// </summary>
+        protected bool HasFireSlot()
+        {
+            return !_useFireSlots || EnemyRules.TryAcquireFireSlot(_slotId);
+        }
+
         protected void Fire(Vector3 origin, Vector3 direction)
         {
-            if (_spreadAngle > 0f)
+            float spreadAngle = _spreadAngle + _extraSpread;
+            if (spreadAngle > 0f)
             {
-                Vector2 spread = Random.insideUnitCircle * _spreadAngle;
+                Vector2 spread = Random.insideUnitCircle * spreadAngle;
                 Vector3 side = Vector3.Cross(direction, Vector3.up);
                 if (side.sqrMagnitude < 0.0001f) side = Vector3.right;
                 Vector3 up = Vector3.Cross(side, direction);

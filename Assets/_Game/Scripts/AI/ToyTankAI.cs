@@ -222,7 +222,9 @@ namespace AirfixDogfighter.AI
             _turret.localRotation = _turretLocalRotation * Quaternion.Euler(0f, _turretYaw, 0f);
             _barrel.localRotation = Quaternion.Euler(-_barrelPitch, 0f, 0f);
 
-            if (!hasTarget || _fireTimer > 0f) return;
+            if (!hasTarget) return;
+            // Menzildeyken her kare: atış sırası alınır / yenilenir; sıra başkasındaysa taret izler ama ateş etmez
+            if (!HasFireSlot() || _fireTimer > 0f) return;
 
             bool aimed = Mathf.Abs(Mathf.DeltaAngle(_turretYaw, targetYaw)) < _aimTolerance &&
                          Mathf.Abs(_barrelPitch - targetPitch) < _aimTolerance;
@@ -233,7 +235,7 @@ namespace AirfixDogfighter.AI
             if (_shotsInBurst >= Mathf.Max(1, _burstCount))
             {
                 _shotsInBurst = 0;
-                _fireTimer = _fireInterval;
+                _fireTimer = ScaleFireInterval(_fireInterval);
             }
             else
             {
