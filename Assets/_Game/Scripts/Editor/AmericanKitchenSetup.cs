@@ -16,7 +16,8 @@ namespace AirfixDogfighter.EditorTools
     ///  • AmericanKitchen.fbx (Blender, 1 birim = 1 m; 4.6 × 3.2 m, tavan 3.28 m) materyalleri URP Lit'e çevrilir
     ///    (Assets/_Game/Materials/Kitchen). Model Blender'da Unity eksenlerinde kuruldu: yerel −z kenarı arka tezgah sırtı, yerel −x
     ///    kenarı L'nin yan kolu; zemin platformu dolap/ada hizasında biter. Model ×12 yerleşime göre kesildi: yan kol güney duvar
-    ///    sütununun (Holder 34) önünde, yan üst dolap ve fayans duvar apliğinin (Lamp_2 (12)) önünde biter; baca tavana kırpıldı;
+    ///    sütununun (Holder 34) önünde, yan üst dolap ve fayans eski aplik yerinde (x ≈ 23.9) biter — kesik uç
+    ///    CompleteKitchenWestWing ile tamamlanır (uç modülü + sırt paneli tezgah ucuna, aplik Holder 34 yüzüne); baca tavana kırpıldı;
     ///    doğu duvar sütununun (Holder 27) kaidesi ve başlığı için kuzine/fayans/baca sırtında 4–6 cm oyuk vardır.
     ///  • "Airfix_AmericanKitchen" kökü her çalıştırmada silinip yeniden kurulur: ×12 ölçekle Y çevresinde −90° döndürülüp üst kat
     ///    güney salonunun güneydoğu köşesine oturur: arka tezgah sırtı penceresiz doğu ahşap duvarına (x ≈ 44.71), yan kol tablolu/
@@ -185,6 +186,8 @@ namespace AirfixDogfighter.EditorTools
 
             fireplace = MoveFireplaceClear(scene, instance.transform);
             Physics.SyncTransforms();
+            // Batı kolun kesik ucu: uç modülü + sırt paneli + aplik sütuna (çakışan dekor taramasından ÖNCE: aplik kapatılmasın)
+            fireplace += "; batı kolu: " + CompleteKitchenWestWing(scene, instance.transform);
             cleared = (restored > 0 ? "önceki " + restored + " eşya geri açıldı; " : "") + DisableDecorOverlappingKitchen(scene, rootGo.transform);
 
             int colliders = 0, dishes = 0;
@@ -220,6 +223,7 @@ namespace AirfixDogfighter.EditorTools
                     colliders++;
                     continue;
                 }
+                if (go.TryGetComponent(out Collider _)) continue;   // batı uç modülü kendi collider'ı ile gelir
                 var box = go.AddComponent<BoxCollider>();   // yerel mesh sınırlarına oturur
                 box.isTrigger = false;
                 colliders++;
@@ -295,6 +299,148 @@ namespace AirfixDogfighter.EditorTools
             }
             return "+" + delta.ToString("0.00") + " birim kuzeye (" + string.Join(", ", names) + "); dolap ucu z " + cabinetEnd.ToString("0.00") +
                    " → şömine z " + (fb.min.z + delta).ToString("0.00") + (delta < wanted - 0.001f ? " (kuzeydeki kitaplık sınırı)" : "");
+        }
+
+        private const string WestEndModuleName = "Kitchen_UpperWestEnd";
+        private const string WestWingSconceName = "Lamp_2 (12)";
+        private const string WestWingPillarName = "Holder (34)";
+        private const float SconceWallInset = 0.31f;   // apliğin arka plakasının duvara gömülü kısmı (orijinal yerleşimden)
+
+        /// <summary>
+        /// Batı (yan) kolun kesik ucunu tamamlar (tekrar çalıştırılabilir, hedef konuma göre):
+        ///  • Model yan üst dolabı ve fayans sırtı eski aplik yerinde (x ≈ 23.9) kesik bitiyordu; tezgah ise duvar sütununa
+        ///    (Holder 34) kadar uzanıyordu. Kesik uca, sağlam güney üst dolap modülünün (UpperSouthB) odaya dönük bir kopyası,
+        ///    tezgah ucuna kadar boşluğu dolduracak kadar ölçeklenip eklenir (kendi cam kapaklarıyla; yan paneli kesik kenarı kapatır).
+        ///  • Fayans / ahşap sırt paneli doğu ucu sabit kalarak tezgah ucuna kadar uzatılır (BoxCollider ölçekle birlikte uzar).
+        ///  • Duvar apliği (Lamp_2 (12)) dolapların önünden alınıp mutfak ile kırmızı perde arasındaki duvar sütununun yüzüne taşınır.
+        /// </summary>
+        public static string CompleteKitchenWestWing(Scene scene, Transform kitchen)
+        {
+            Transform west = kitchen.Find("Kitchen_UpperWest");
+            Transform module = kitchen.Find("Kitchen_UpperSouthB");
+            Transform back = kitchen.Find("Kitchen_BackPanelWest");
+            Transform counter = kitchen.Find("Kitchen_CounterWest");
+            Transform glass = kitchen.Find(KitchenGlassName);
+            if (west == null || module == null || back == null || counter == null) return "parça bulunamadı";
+
+            Transform old = kitchen.Find(WestEndModuleName);
+            if (old != null) Undo.DestroyObjectImmediate(old.gameObject);
+            Physics.SyncTransforms();
+
+            Bounds wb = west.GetComponent<Renderer>().bounds;
+            float endX = counter.GetComponent<Renderer>().bounds.min.x;   // tezgah ucu (duvar sütununun önü)
+            float gap = wb.min.x - endX;
+            if (gap < 0.5f) return "boşluk yok";
+
+            // 1) Uç modülü: UpperSouthB kopyası, Y +90° ile odaya (+z) döner, uzunluğu boşluğa göre ölçeklenir
+            GameObject end = Object.Instantiate(module.gameObject, kitchen);
+            end.name = WestEndModuleName;
+            Undo.RegisterCreatedObjectUndo(end, "Kitchen West End");
+            Transform et = end.transform;
+            et.rotation = Quaternion.Euler(0f, 90f, 0f) * module.rotation;
+            Renderer er = end.GetComponent<Renderer>();
+            StretchAlongWorldX(et, gap / er.bounds.size.x);
+            Bounds nb = er.bounds;
+            et.position += new Vector3((endX + wb.min.x) * 0.5f - nb.center.x, wb.min.y - nb.min.y, wb.min.z - nb.min.z);
+            if (!end.TryGetComponent(out BoxCollider _)) end.AddComponent<BoxCollider>().isTrigger = false;
+
+            // Cam kapaklar: ortak cam mesh'inden UpperSouthB'ye ait üçgenler modülün yerel uzayına alınır
+            int glassTris = 0;
+            if (glass != null) glassTris = AddModuleGlass(glass, module, et);
+
+            // 2) Sırt paneli: doğu ucu sabit, tezgah ucuna kadar
+            Undo.RecordObject(back, "Kitchen Back Panel");
+            Renderer br = back.GetComponent<Renderer>();
+            float fixedMax = br.bounds.max.x;
+            StretchAlongWorldX(back, (fixedMax - endX) / br.bounds.size.x);
+            back.position += new Vector3(fixedMax - br.bounds.max.x, 0f, 0f);
+
+            // 3) Aplik: duvar sütununun yüzüne (sütun ortası, arka plaka yüzeye gömülü)
+            string sconce = "aplik/sütun bulunamadı";
+            Transform lamp = FindRootChild(scene, "VictorianMansion_Root", WestWingSconceName);
+            Transform pillar = FindRootChild(scene, "VictorianMansion_Root", WestWingPillarName);
+            if (lamp != null && pillar != null && TryGetRendererBounds(pillar, out Bounds pb))
+            {
+                Undo.RecordObject(lamp, "Move Sconce");
+                Bounds lb = lamp.GetComponent<Renderer>().bounds;
+                lamp.position += new Vector3(pb.center.x - lb.center.x, 0f, (pb.max.z - SconceWallInset) - lb.min.z);
+                sconce = "aplik x " + lb.center.x.ToString("0.00") + " → " + pb.center.x.ToString("0.00") + " (duvar sütunu yüzü)";
+            }
+            Physics.SyncTransforms();
+            return "uç modülü x " + endX.ToString("0.00") + "…" + wb.min.x.ToString("0.00") + " (" + glassTris + " cam üçgeni), sırt paneli x " +
+                   endX.ToString("0.00") + "'e uzadı; " + sconce;
+        }
+
+        /// <summary>Dünya X'ine hizalı yerel ekseni (90° katı dönüşler) verilen oranla ölçekler.</summary>
+        private static void StretchAlongWorldX(Transform t, float factor)
+        {
+            int axis = 0;
+            float best = 0f;
+            for (int i = 0; i < 3; i++)
+            {
+                Vector3 a = Vector3.zero;
+                a[i] = 1f;
+                float d = Mathf.Abs(Vector3.Dot(t.rotation * a, Vector3.right));
+                if (d > best) { best = d; axis = i; }
+            }
+            Vector3 s = t.localScale;
+            s[axis] *= factor;
+            t.localScale = s;
+        }
+
+        /// <summary>Ortak cam mesh'inden kaynak modülün sınırları içindeki üçgenleri kopyalar, yeni modülün çocuğu olarak ekler.</summary>
+        private static int AddModuleGlass(Transform glass, Transform source, Transform target)
+        {
+            Mesh src = glass.GetComponent<MeshFilter>().sharedMesh;
+            Bounds area = source.GetComponent<Renderer>().bounds;
+            area.Expand(0.5f);
+            Matrix4x4 toSource = source.worldToLocalMatrix * glass.localToWorldMatrix;
+            Matrix4x4 toWorld = glass.localToWorldMatrix;
+            Vector3[] v = src.vertices;
+            Vector3[] n = src.normals;
+            Vector2[] uv = src.uv;
+            int[] tris = src.triangles;
+            var map = new Dictionary<int, int>();
+            var verts = new List<Vector3>();
+            var norms = new List<Vector3>();
+            var uvs = new List<Vector2>();
+            var outTris = new List<int>();
+            for (int i = 0; i < tris.Length; i += 3)
+            {
+                Vector3 c = toWorld.MultiplyPoint3x4((v[tris[i]] + v[tris[i + 1]] + v[tris[i + 2]]) / 3f);
+                if (!area.Contains(c)) continue;
+                for (int k = 0; k < 3; k++)
+                {
+                    int idx = tris[i + k];
+                    if (!map.TryGetValue(idx, out int ni))
+                    {
+                        ni = verts.Count;
+                        map[idx] = ni;
+                        verts.Add(toSource.MultiplyPoint3x4(v[idx]));
+                        norms.Add(n.Length > idx ? toSource.MultiplyVector(n[idx]).normalized : Vector3.up);
+                        uvs.Add(uv.Length > idx ? uv[idx] : Vector2.zero);
+                    }
+                    outTris.Add(ni);
+                }
+            }
+            if (outTris.Count == 0) return 0;
+
+            var mesh = new Mesh { name = "Kitchen_GlassWestEnd" };
+            mesh.SetVertices(verts);
+            mesh.SetNormals(norms);
+            mesh.SetUVs(0, uvs);
+            mesh.SetTriangles(outTris, 0);
+            mesh.RecalculateBounds();
+
+            var go = new GameObject(KitchenGlassName);
+            Undo.RegisterCreatedObjectUndo(go, "Kitchen West End Glass");
+            go.transform.SetParent(target, false);
+            go.AddComponent<MeshFilter>().sharedMesh = mesh;
+            var r = go.AddComponent<MeshRenderer>();
+            r.sharedMaterial = glass.GetComponent<Renderer>().sharedMaterial;
+            r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;   // cam: gölge ve collider yok
+            go.isStatic = glass.gameObject.isStatic;
+            return outTris.Count / 3;
         }
 
         private static Transform FindRootChild(Scene scene, string rootName, string childName)
