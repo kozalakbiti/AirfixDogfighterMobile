@@ -95,10 +95,20 @@ namespace AirfixDogfighter.Flight
         [SerializeField] private float _maxLandingImpact = 9f;
         [Tooltip("Yerdeyken hedef hız oranı (seyir hızına göre).")]
         [SerializeField, Range(0f, 1f)] private float _groundSpeedFactor = 0.6f;
-        [Tooltip("Kalkışta verilen dikey hız (m/s).")]
+        [Tooltip("Kalkış yardımı: dönüş (rotation) süresince yumuşak (sinüs) eklenen dikey hızın tepe değeri bunun %20'si (m/s).")]
         [SerializeField] private float _takeoffLift = 9f;
-        [Tooltip("Kalkışta burnun anında kalkacağı açı (derece).")]
+        [Tooltip("Kalkışta burnun _takeoffRotateTime boyunca kademeli kalkacağı açı (derece).")]
         [SerializeField] private float _takeoffPitch = 14f;
+        [Tooltip("Kalkış dönüşü: burun bu sürede yumuşakça kalkar (anlık sıçrama yok).")]
+        [SerializeField] private float _takeoffRotateTime = 1.1f;
+        [Tooltip("Kalkış sonrası tırmanış: bu süre boyunca hızlanma ve burun kaldırma sınırlı.")]
+        [SerializeField] private float _climbOutTime = 2.5f;
+        [SerializeField] private float _climbOutAcceleration = 5f;
+        [SerializeField] private float _climbOutMaxPitch = 16f;
+        [SerializeField, Range(0f, 1f)] private float _climbOutPitchInput = 0.2f;
+        [Tooltip("Otomatik pist inişinde yerde frenleme (m/s²).")]
+        [SerializeField] private float _autoLandBrake = 3f;
+        [SerializeField] private float _autoLandMaxTime = 12f;
         [Tooltip("Kalkış için gereken yer hızı (m/s; ×3.6 = km/h). 7.5 ≈ 27 km/h. Altında burun kaldırılamaz.")]
         [SerializeField] private float _takeoffSpeed = 7.5f;
         [Tooltip("Yerde (pistte) gaz itildikçe hızlanma (m/s²): havadakinden yumuşak, pist boyunca kademeli.")]
@@ -177,6 +187,15 @@ namespace AirfixDogfighter.Flight
         private bool _recoverRequested;
         private float _recoverCooldownTimer;
 
+        // Yumuşak kalkış / otomatik iniş / park
+        private float _takeoffTimer;
+        private float _climbOutTimer;
+        private bool _autoLanding;
+        private bool _parked;
+        private float _landTimer;
+        private Vector3 _landAxis;
+        private Vector3 _landCenter;
+
         private Vector3 _spawnPosition;
         private Quaternion _spawnRotation;
         private float _respawnTimer;
@@ -205,6 +224,34 @@ namespace AirfixDogfighter.Flight
         public bool StartsOnGround => _startOnGround;
         /// <summary>Kalkış için gereken yer hızı (yakıt bitince _minSpeed'e iner, pistte mahsur kalınmaz).</summary>
         public float TakeoffSpeed => IsOutOfFuel ? Mathf.Min(_takeoffSpeed, _minSpeed) : _takeoffSpeed;
+        /// <summary>"En düşük hızda" sayılan uçuş hızı: fren ya da gaz kolu en altta (otomatik pist inişi koşulu).</summary>
+        public float SlowFlightSpeed => Mathf.Max(_brakeSpeed, _minSpeed) + 0.5f;
+        /// <summary>Otomatik pist inişi sürüyor (giriş yok sayılır).</summary>
+        public bool IsAutoLanding => _autoLanding;
+        /// <summary>Kalkış dönüşü / tırmanış sürüyor (bu sırada otomatik iniş tetiklenmez).</summary>
+        public bool IsClimbingOut => _climbOutTimer > 0f;
+        /// <summary>Gövdenin dikey hızı (m/s; + yukarı).</summary>
+        public float VerticalSpeed => _rb != null ? _rb.linearVelocity.y : 0f;
+
+        /// <summary>
+        /// Otomatik pist inişini başlatır (RunwayResupply yaklaşma koşulunu görünce çağırır): uçak pist eksenine döner, kanatları
+        /// düzeltir, merkez çizgisine kayar, hafif burun kaldırarak (flare) süzülüp teker koyar ve durana kadar frenler; sonra
+        /// gaz/turbo ya da yukarı girişi gelene kadar park halinde kalır.
+        /// </summary>
+        public bool BeginAutoLand(Vector3 runwayDirection, Vector3 centerlinePoint)
+        {
+            if (_isDestroyed || _autoLanding || IsGrounded) return false;
+            runwayDirection.y = 0f;
+            if (runwayDirection.sqrMagnitude < 0.0001f) return false;
+            _landAxis = runwayDirection.normalized;
+            _landCenter = centerlinePoint;
+            _landTimer = 0f;
+            _autoLanding = true;
+            _takeoffTimer = 0f;
+            _climbOutTimer = 0f;
+            _takeoffLockTimer = 0f;
+            return true;
+        }
 
         private void Awake()
         {
@@ -361,6 +408,10 @@ namespace AirfixDogfighter.Flight
 
             _groundedTimer = 0f;
             _takeoffLockTimer = 0f;
+            _takeoffTimer = 0f;
+            _climbOutTimer = 0f;
+            _autoLanding = false;
+            _parked = false;
             _recoverRequested = false;
             _respawnTimer = 0f;
             _fuel = 1f;
@@ -411,17 +462,29 @@ namespace AirfixDogfighter.Flight
             float dt = Time.fixedDeltaTime;
             if (_groundedTimer > 0f) _groundedTimer -= dt;
             if (_takeoffLockTimer > 0f) _takeoffLockTimer -= dt;
+            if (_takeoffTimer > 0f) _takeoffTimer -= dt;
+            if (_climbOutTimer > 0f) _climbOutTimer -= dt;
 
             if (_recoverRequested)
             {
                 _recoverRequested = false;
+                _autoLanding = false;
                 PerformRecover();
+            }
+
+            UpdateBoost(dt);
+            UpdateFuel(dt);
+            if (_autoLanding)
+            {
+                _smoothedInput = Vector2.zero;
+                UpdateAutoLand(dt);
+                return;
             }
 
             _smoothedInput = Vector2.Lerp(_smoothedInput, _rawInput, 1f - Mathf.Exp(-_inputResponse * dt));
 
-            UpdateBoost(dt);
-            UpdateFuel(dt);
+            // Park (otomatik iniş sonrası): gaz / turbo / yukarı girişi gelene kadar pistte durur
+            if (_parked && (!IsGrounded || IsBoosting || _rawInput.y > 0.3f || (_throttleActive && _mobileThrottle > 0.55f))) _parked = false;
             if (IsGrounded) TryTakeoff();
             UpdateSpeed(dt);
             Quaternion rotation = UpdateRotation(dt);
@@ -521,6 +584,7 @@ namespace AirfixDogfighter.Flight
                 }
                 else target = IsBoosting ? _boostSpeed : (IsBraking ? 0f : _cruiseSpeed * _groundSpeedFactor);
                 if (_fuel <= 0f) target = Mathf.Min(target, _minSpeed);
+                if (_parked) target = 0f;
             }
             else if (_fuel <= 0f)
             {
@@ -535,6 +599,8 @@ namespace AirfixDogfighter.Flight
             }
 
             float rate = target > _currentSpeed ? (IsGrounded ? _groundAcceleration : _acceleration) : _deceleration;
+            // Kalkış sonrası tırmanış: gaz kolu yukarıda olsa bile uçak bir anda fırlamaz, kademeli hızlanır
+            if (!IsGrounded && _climbOutTimer > 0f && target > _currentSpeed) rate = Mathf.Min(rate, _climbOutAcceleration);
             _currentSpeed = Mathf.MoveTowards(_currentSpeed, target, rate * dt);
         }
 
@@ -574,6 +640,18 @@ namespace AirfixDogfighter.Flight
             // Yerde kalkış hızına ulaşmadan burun kalkmaz: uçak tekerlekleri üzerinde kalır
             if (IsGrounded && pitchDelta < 0f && _currentSpeed < TakeoffSpeed) pitchDelta = 0f;
 
+            if (_climbOutTimer > 0f)
+            {
+                // Kalkış dönüşü: burun süre boyunca kademeli kalkar; tırmanışta yunuslama girişi kısılır ve burun açısı sınırlı
+                pitchDelta *= _climbOutPitchInput;
+                if (_takeoffTimer > 0f) pitchDelta -= _takeoffPitch / Mathf.Max(0.1f, _takeoffRotateTime) * dt;
+                float noseUp = Mathf.Asin(Mathf.Clamp(forward.y, -1f, 1f)) * Mathf.Rad2Deg;
+                if (pitchDelta < 0f && noseUp - pitchDelta > _climbOutMaxPitch)
+                {
+                    pitchDelta = Mathf.Min(noseUp - _climbOutMaxPitch, 30f * dt);
+                }
+            }
+
             // Yatay dönüş (banking turn): yatışla orantılı, dünya Y ekseni etrafında.
             float bankRatio = Mathf.Clamp(Mathf.Sin(bankAngle * Mathf.Deg2Rad) / Mathf.Sin(_maxBankAngle * Mathf.Deg2Rad), -1f, 1f);
             float yawSpeed = (-bankRatio * _turnRate + _smoothedInput.x * _inputYawAssist) * turnMul * horizonWeight;
@@ -609,12 +687,22 @@ namespace AirfixDogfighter.Flight
                 // Yüzey boyunca kay ve temasını korumak için hafifçe bastır.
                 velocity = Vector3.ProjectOnPlane(velocity, _groundNormal) - _groundNormal * 0.5f;
             }
+            else if (_takeoffTimer > 0f)
+            {
+                // Kalkış yardımı: anlık itme yerine dönüş süresince yükselip sönen yumuşak dikey hız
+                float t = 1f - _takeoffTimer / Mathf.Max(0.1f, _takeoffRotateTime);
+                velocity.y += _takeoffLift * 0.2f * Mathf.Sin(t * Mathf.PI);
+            }
 
             _rb.linearVelocity = velocity + _bounceVelocity;
             _rb.angularVelocity = Vector3.zero;
         }
 
-        /// <summary>Yerdeyken: kalkış hızına (≈27 km/h) ulaşılmışsa yukarı girişi ile burnu kaldırıp havalan.</summary>
+        /// <summary>
+        /// Yerdeyken: kalkış hızına (≈27 km/h) ulaşılmışsa yukarı girişi ile havalan. Eskiden burun tek karede 14° kalkıp
+        /// +9 m/s dikey itme verildiği için uçak "fırlıyordu"; artık burun _takeoffRotateTime boyunca kademeli kalkar, dikey
+        /// yardım sinüs eğrisiyle gelip söner ve _climbOutTime boyunca hızlanma / burun açısı sınırlıdır.
+        /// </summary>
         private void TryTakeoff()
         {
             bool pullUp = _rawInput.y > 0.3f;
@@ -622,12 +710,56 @@ namespace AirfixDogfighter.Flight
             if (!pullUp || _currentSpeed < takeoffSpeed) return;
 
             _groundedTimer = 0f;
-            _takeoffLockTimer = TakeoffLockTime;
-            _bounceVelocity += _groundNormal * _takeoffLift;
-            _currentSpeed = Mathf.Max(_currentSpeed, takeoffSpeed);   // sonrasında gaz koluna göre havada hızlanır
+            _takeoffLockTimer = Mathf.Max(TakeoffLockTime, _takeoffRotateTime);
+            _takeoffTimer = _takeoffRotateTime;
+            _climbOutTimer = _climbOutTime;
+            _parked = false;
+            _currentSpeed = Mathf.Max(_currentSpeed, takeoffSpeed);   // sonrasında gaz koluna göre havada kademeli hızlanır
+        }
 
-            Quaternion rotation = _rb.rotation;
-            _rb.rotation = Quaternion.AngleAxis(-_takeoffPitch, rotation * Vector3.right) * rotation;
+        /// <summary>
+        /// Otomatik pist inişi (girişler yok sayılır): pist eksenine dön + kanatları düzelt, merkez çizgisine kay, havadayken
+        /// hafif burun yukarı süzülerek alçal (dikey 0.8–3 m/s, yumuşak temas = hasarsız iniş), yerde durana kadar frenle → park.
+        /// </summary>
+        private void UpdateAutoLand(float dt)
+        {
+            _landTimer += dt;
+            bool grounded = IsGrounded;
+            float targetSpeed = grounded ? 0f : _minSpeed * 0.8f;
+            _currentSpeed = Mathf.MoveTowards(_currentSpeed, targetSpeed, (grounded ? _autoLandBrake : 3f) * dt);
+
+            Vector3 forward = _landAxis;
+            if (!grounded) forward = Quaternion.AngleAxis(-4f, Vector3.Cross(Vector3.up, _landAxis)) * forward;   // flare
+            Quaternion targetRotation = Quaternion.LookRotation(forward, Vector3.up);
+            _rb.MoveRotation(Quaternion.Slerp(_rb.rotation, targetRotation, 1f - Mathf.Exp(-3f * dt)));
+
+            Vector3 position = _rb.position;
+            Vector3 lateral = Vector3.ProjectOnPlane(position - _landCenter, _landAxis);
+            lateral.y = 0f;
+            Vector3 velocity = _landAxis * _currentSpeed - Vector3.ClampMagnitude(lateral * 1.5f, 2.5f);
+            if (grounded)
+            {
+                velocity = Vector3.ProjectOnPlane(velocity, _groundNormal) - _groundNormal * 0.5f;
+            }
+            else
+            {
+                float height = position.y - _landCenter.y;
+                velocity.y = -Mathf.Clamp(height * 0.9f, 0.8f, 3f);
+            }
+
+            _bounceVelocity = Vector3.zero;
+            _rb.linearVelocity = velocity;
+            _rb.angularVelocity = Vector3.zero;
+
+            if (grounded && _currentSpeed <= 0.01f)
+            {
+                _autoLanding = false;
+                _parked = true;
+            }
+            else if (_landTimer > _autoLandMaxTime)
+            {
+                _autoLanding = false;
+            }
         }
 
         private void PerformRecover()

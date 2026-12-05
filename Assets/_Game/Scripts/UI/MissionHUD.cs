@@ -36,6 +36,17 @@ namespace AirfixDogfighter.UI
         private Text _resupplyText;
         private Text _resupplyPercent;
         private Image _resupplyFill;
+        private GameObject _resupplyBar;
+
+        // Görev kartı (büyük harf: Türkçe kültür, "i" → "İ")
+        private static string UpperTr(string s) => s.Replace('i', 'İ').ToUpperInvariant();   // kültürden bağımsız (mobil)
+        [SerializeField] private float _missionCardDuration = 5f;
+        private CanvasGroup _cardGroup;
+        private RectTransform _cardRect;
+        private Text _cardNumber;
+        private Text _cardTitle;
+        private Text _cardGoal;
+        private float _cardTimer;
         private AirfixDogfighter.Flight.RunwayResupply _resupply;
         private System.Action<AirfixDogfighter.Flight.RunwayResupply> _onResupply;
         private int _shownPercent = -1;
@@ -120,6 +131,7 @@ namespace AirfixDogfighter.UI
         {
             MissionManager.Notification += ShowNotification;
             if (_mission != null) _mission.Changed += Refresh;
+            if (_mission != null) _mission.MissionStarted += ShowMissionCard;
             TechLevelManager.Changed += _onTechChanged;
             TechLevelManager.LevelUp += _onLevelUp;
             AirfixDogfighter.AI.WantedSystem.Changed += _onWantedChanged;
@@ -130,10 +142,60 @@ namespace AirfixDogfighter.UI
         {
             MissionManager.Notification -= ShowNotification;
             if (_mission != null) _mission.Changed -= Refresh;
+            if (_mission != null) _mission.MissionStarted -= ShowMissionCard;
             TechLevelManager.Changed -= _onTechChanged;
             TechLevelManager.LevelUp -= _onLevelUp;
             AirfixDogfighter.AI.WantedSystem.Changed -= _onWantedChanged;
             AirfixDogfighter.Flight.RunwayResupply.StateChanged -= _onResupply;
+        }
+
+        // ---------------------------------------------------------------- Görev kartı (her görev başında)
+
+        private void ShowMissionCard()
+        {
+            if (_mission == null || !_mission.IsStoryMission) return;
+            _cardNumber.text = "GÖREV " + (_mission.MissionIndex + 1) + "/" + _mission.TotalMissions + "  •  " + UpperTr(_mission.MissionPlace);
+            _cardTitle.text = UpperTr(_mission.MissionName);
+            _cardGoal.text = "HEDEF: " + _mission.Goal;
+            _cardTimer = _missionCardDuration;
+            if (_levelUpTimer > 0f) _levelUpRect.anchoredPosition = new Vector2(0f, -45f);   // aynı anda seviye bandı varsa kartın altına
+            _cardGroup.alpha = 0f;
+        }
+
+        /// <summary>Kart: hızla belirir, hafifçe oturur, süre sonunda yumuşakça söner (yalnızca görünürken çalışır).</summary>
+        private void UpdateMissionCard()
+        {
+            _cardTimer -= Time.unscaledDeltaTime;
+            float t = 1f - Mathf.Clamp01(_cardTimer / _missionCardDuration);
+            _cardGroup.alpha = Mathf.Clamp01(Mathf.Min(t * 10f, (1f - t) * 6f));
+            float s = 1f + 0.12f * Mathf.Exp(-t * 12f);
+            _cardRect.localScale = new Vector3(s, s, 1f);
+            if (_cardTimer <= 0f) _cardGroup.alpha = 0f;
+        }
+
+        private void BuildMissionCard(RectTransform root)
+        {
+            Vector2 center = new Vector2(0.5f, 0.5f);
+            Image card = CreateImage("MissionCard", root, center, new Vector2(0f, 215f), new Vector2(1320f, 200f), new Color(0.06f, 0.04f, 0.02f, 0.86f));
+            _cardRect = card.rectTransform;
+            CreateImage("BorderTop", _cardRect, new Vector2(0.5f, 1f), new Vector2(0f, -3f), new Vector2(1320f, 6f), _accentColor);
+            CreateImage("BorderBottom", _cardRect, new Vector2(0.5f, 0f), new Vector2(0f, 3f), new Vector2(1320f, 6f), _accentColor);
+
+            _cardNumber = CreateText("Number", _cardRect, center, new Vector2(0f, 64f), new Vector2(1280f, 40f), 30, TextAnchor.MiddleCenter, _accentColor);
+            _cardTitle = CreateText("Title", _cardRect, center, new Vector2(0f, 8f), new Vector2(1280f, 76f), 62, TextAnchor.MiddleCenter, Color.white);
+            var shadow = _cardTitle.gameObject.AddComponent<Shadow>();
+            shadow.effectColor = new Color(0f, 0f, 0f, 0.85f);
+            shadow.effectDistance = new Vector2(3f, -3f);
+            _cardGoal = CreateText("Goal", _cardRect, center, new Vector2(0f, -56f), new Vector2(1280f, 44f), 32, TextAnchor.MiddleCenter, new Color(1f, 1f, 1f, 0.88f));
+            _cardGoal.horizontalOverflow = HorizontalWrapMode.Wrap;
+            _cardGoal.resizeTextForBestFit = true;
+            _cardGoal.resizeTextMinSize = 20;
+            _cardGoal.resizeTextMaxSize = 32;
+
+            _cardGroup = card.gameObject.AddComponent<CanvasGroup>();
+            _cardGroup.alpha = 0f;
+            _cardGroup.blocksRaycasts = false;
+            _cardGroup.interactable = false;
         }
 
         // ---------------------------------------------------------------- Pist ikmal bandı
@@ -141,9 +203,21 @@ namespace AirfixDogfighter.UI
         private void OnResupplyChanged(AirfixDogfighter.Flight.RunwayResupply resupply)
         {
             _resupply = resupply;
-            bool show = resupply != null && resupply.IsServicing;
+            bool servicing = resupply != null && resupply.IsServicing;
+            bool landing = resupply != null && resupply.IsLanding && !servicing;
+            bool show = servicing || landing;
             if (_resupplyBand.activeSelf != show) _resupplyBand.SetActive(show);
             if (!show) return;
+
+            // İniş animasyonu: yalnızca metin (dolum çubuğu yok); ikmal: metin + çubuk + yüzde
+            _resupplyBar.SetActive(servicing);
+            _resupplyPercent.gameObject.SetActive(servicing);
+            if (landing)
+            {
+                _resupplyText.text = AirfixDogfighter.Flight.RunwayResupply.LandingMessage;
+                _resupplyText.color = Color.white;
+                return;
+            }
             _resupplyText.text = resupply.IsComplete ? AirfixDogfighter.Flight.RunwayResupply.DoneMessage : AirfixDogfighter.Flight.RunwayResupply.ServiceMessage;
             _resupplyText.color = resupply.IsComplete ? _accentColor : ResupplyColor;
             _shownPercent = -1;
@@ -176,6 +250,7 @@ namespace AirfixDogfighter.UI
             shadow.effectDistance = new Vector2(2f, -2f);
 
             Image barBg = CreateImage("ResupplyBarBg", rect, center, new Vector2(-50f, -28f), new Vector2(700f, 14f), new Color(1f, 1f, 1f, 0.15f));
+            _resupplyBar = barBg.gameObject;
             _resupplyFill = CreateImage("ResupplyBarFill", barBg.rectTransform, Vector2.zero, Vector2.zero, Vector2.zero, ResupplyColor);
             RectTransform fill = _resupplyFill.rectTransform;
             fill.anchorMin = Vector2.zero;
@@ -339,12 +414,14 @@ namespace AirfixDogfighter.UI
         {
             Refresh();
             RefreshTech();
+            ShowMissionCard();   // Görev 1 kartı (MissionManager.Start, HUD aboneliğinden önce çalışmış olabilir)
         }
 
         private void Update()
         {
             if (_wantedRoot != null) UpdateWanted();
-            if (_resupply != null && _resupplyBand.activeSelf) UpdateResupply();
+            if (_resupply != null && _resupply.IsServicing && _resupplyBand.activeSelf) UpdateResupply();
+            if (_cardTimer > 0f) UpdateMissionCard();
 
             if (_levelUpTimer > 0f)
             {
@@ -385,6 +462,8 @@ namespace AirfixDogfighter.UI
         {
             _levelUpDetail.text = LevelUpDetails[Mathf.Clamp(level, 1, TechLevelManager.MaxLevel) - 1];
             _levelUpTimer = _levelUpDuration;
+            // Görev kartı görünürken bant kartın altına iner (üst üste binmesin)
+            _levelUpRect.anchoredPosition = new Vector2(0f, _cardTimer > 0f ? -45f : 90f);
             _levelUpGroup.alpha = 0f;
         }
 
@@ -498,6 +577,7 @@ namespace AirfixDogfighter.UI
 
             BuildTechPanel(root, topLeft);
             BuildResupplyBand(root);
+            BuildMissionCard(root);
             if (GameSettings.Mode == GameMode.FreeFlight) BuildWantedPanel(root);   // Hikaye modunda yok
 
             // Üst orta: bildirim şeridi (koyu cam + ince altın kenar çizgileri; konum/genişlik LayoutToast'ta)
@@ -548,7 +628,7 @@ namespace AirfixDogfighter.UI
             titleShadow.effectColor = new Color(0f, 0f, 0f, 0.85f);
             titleShadow.effectDistance = new Vector2(3f, -3f);
             CreateText("VictorySubtitle", card, center, new Vector2(0f, 90f), new Vector2(1400f, 40f), 28, TextAnchor.MiddleCenter, new Color(1f, 1f, 1f, 0.7f)).text =
-                "Çalışma Odası • Alt Kat Salonu • Banyo • Üst Kat — konak kurtarıldı";
+                "8 görev • Çalışma Odası • Alt Kat Salon • Kara Üssü • Banyo • Amerikan Mutfak • Hava Üssü — konak ele geçirildi";
 
             _victoryScoreText = CreateText("VictoryScore", card, center, new Vector2(-330f, 0f), new Vector2(640f, 70f), 46, TextAnchor.MiddleCenter, Color.white);
             _victoryKillsText = CreateText("VictoryKills", card, center, new Vector2(330f, 0f), new Vector2(640f, 70f), 46, TextAnchor.MiddleCenter, Color.white);

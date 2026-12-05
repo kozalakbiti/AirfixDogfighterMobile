@@ -10,128 +10,122 @@ namespace AirfixDogfighter.Core
 {
     /// <summary>
     /// Oyun modu ana menüden gelir (GameSettings.Mode, PlayerPrefs "Airfix_GameMode").
-    /// HİKAYE GÖREVİ — 4 görev, her biri sıralı taktik aşamalardan oluşur (HUD: görev adı, aktif aşama hedefi, sayaç):
-    ///   1) AVCI OKULU (Çalışma Odası, kapı KİLİTLİ):
-    ///      a) Atış poligonu — odadaki hedef vazo/seramiklerden _rangeTargetQuota tanesini kır,
-    ///      b) Eğitim mevzileri — Wing_Library tank / asker / talim uçağı,
-    ///      c) Devriye kolu — 3 avcı (M1_) aşama başlayınca kalkar,
-    ///      d) Teknoloji Seviyesi 2 — yıldız topla (oda yıldızı bitmişse _techGrantDelay sn sonra komutanlık takviyesi).
-    ///      Bitince "GÖREV 1 TAMAMLANDI" + çalışma odası kapısı açılır.
-    ///   2) KARARGAH BASKINI (Alt Kat Salonu): a) telsiz/radar kulesi (M2_Radar_Tower) + karargah muhafızları,
-    ///      b) savunma hattı: tanklar + uçaksavarlar + mangalar, c) karşı saldırıya geçen devriye uçakları.
-    ///   3) KIYI ÇIKARMASI (Banyo): a) küvetteki savaş gemileri, b) lavabo kenarı uçaksavar bataryaları ve kıyı mevzileri,
-    ///      c) hava koruması avcıları.
-    ///   4) SON HESAPLAŞMA (Üst Kat): a) kara üssü (telsiz dahil), b) Amerikan mutfak tezgahı savunma mevzisi (M4_Kitchen_),
-    ///      c) düşman hava üssü kulesi + üs filosu, d) ağır zırhlı Boss ve seçkin eskortları → Zafer ekranı.
-    ///   Yer birimleri / kuleler görev başında etkinleşir (öndeki aşamada da vurulabilir, sayılır); avcı uçaklar yalnızca kendi
-    ///   aşamaları başlayınca kalkar. Hedefi kalmamış aşama kendiliğinden geçilir.
-    ///   Grup adından çıkarılır: "M1_".."M4_" öneki; "Wing_" + oda kelimesi; önek yoksa y > _upperFloorHeight → üst kat, değilse salon.
+    /// HİKAYE SEFERİ — 8 görev, her biri sıralı taktik aşamalardan oluşur. Görev başında HUD'da büyük görev kartı
+    /// ("GÖREV 3/8 • Tank Konvoyu Pususu • 4 tankı imha et"), sol üstte görev adı, aşama hedefi ve sayaç:
+    ///   1) Avcı Okulu (Çalışma Odası, kapı KİLİTLİ): hedef vazolar (kota) → 2 devriye uçağı → Teknoloji Seviyesi 2 → kapı açılır.
+    ///   2) İlk Keşif ve Devriye (Alt Kat Salon): masa üstü ileri karakol askerleri → 3 keşif uçağı.
+    ///   3) Tank Konvoyu Pususu (Alt Kat Salon): devriye tankları → konvoyu koruyan uçaksavarlar.
+    ///   4) Karargah Telsiz Sabotajı (Alt Kat Kara Üssü): savunma hattı → komuta çadırı + telsiz anteni → karşı saldırı uçağı.
+    ///   5) Küvet Donanması (Banyo): savaş gemileri → lavabo üstü / kıyı bataryaları → hava koruması avcıları.
+    ///   6) Mutfak Baskını (Üst Kat Amerikan Mutfak): ada tezgahı mevzisi → porselen siperler (kota) → devriye uçakları.
+    ///   7) Düşman Hava Üssü Kuşatması (Üst Kat): üs savunma hattı → kontrol kulesi + hangar → pistten kalkan filo.
+    ///   8) Büyük Final (Tüm Konak): seçkin hava filosu → ağır zırhlı Boss → Zafer ekranı.
+    ///   Yer birimleri görev başında etkinleşir (öndeki aşamada da vurulabilir, sayılır); avcılar kendi aşamalarında kalkar.
+    ///   Kule / çadır / telsiz ve vazo / porselen hep sahnede kalır. Hedefi kalmamış aşama kendiliğinden geçilir.
+    ///   Sınıflandırma (Classify) ad önekleri + birim türü + yükseklikle yapılır; hiçbir göreve girmeyen birim Hikaye'de kapalıdır.
     ///   Görevde yok edilen düşman bir daha doğmaz: ölümünden _deactivateDelay sn sonra GameObject'i kapatılır.
     /// SERBEST UÇUŞ (barış ortamı: EnemyRules.Peaceful) — tüm birimler etkin ama saldırmaz; tüm oda kapıları başta açılır, görev/zafer/süre yok; düşmanlar normal
     ///   şekilde yeniden doğar (pratik), HUD yalnızca düşürülen düşman sayısını gösterir.
-    /// Her iki modda oyuncu uçağına RunwayResupply eklenir (çalışma odası pistine iniş → tamir & ikmal).
-    /// Update'te allocation yoktur; HUD yalnızca Changed olayında güncellenir.
+    /// Her iki modda oyuncu uçağına RunwayResupply eklenir (çalışma odası pistine otomatik iniş → tamir & ikmal).
+    /// Update'te allocation yoktur; metinler yalnızca aşama değişince kurulur, HUD Changed / MissionStarted olaylarında güncellenir.
     /// </summary>
     [DisallowMultipleComponent]
     public sealed class MissionManager : MonoBehaviour
     {
-        public enum Stage { ClearStudy, ClearSalon, ClearBathroom, ClearUpper, Victory, FreeFlight }
+        public enum Stage { Mission1, Mission2, Mission3, Mission4, Mission5, Mission6, Mission7, Mission8, Victory, FreeFlight }
 
-        private const int MissionCount = 4;
+        private const int MissionCount = 8;
+        private const int Excluded = -1;
         private const string VictoryTitle = "TEBRİKLER! TÜM HİKAYE GÖREVLERİ TAMAMLANDI!";
         private const string FreeFlightTitle = "SERBEST UÇUŞ";
         private const string FreeFlightIntro = "SERBEST UÇUŞ: Barış ortamı — ama bir düşmana ateş edersen ARANIRSIN!";
         private const string LockedMessage = "Kapı kilitli! Önce Avcı Okulu eğitimini tamamla.";
         private const string TechGrantMessage = "KOMUTANLIK TAKVİYESİ: Teknoloji Seviyesi 2 onaylandı!";
 
-        private static readonly string[] MissionTitles =
+        private static readonly string[] MissionNames =
         {
-            "GÖREV 1/4: AVCI OKULU — Çalışma Odası",
-            "GÖREV 2/4: KARARGAH BASKINI — Alt Kat Salonu",
-            "GÖREV 3/4: KIYI ÇIKARMASI — Banyo",
-            "GÖREV 4/4 (FİNAL): SON HESAPLAŞMA — Üst Kat"
+            "Avcı Okulu", "İlk Keşif ve Devriye", "Tank Konvoyu Pususu", "Karargah Telsiz Sabotajı",
+            "Küvet Donanması", "Mutfak Baskını", "Düşman Hava Üssü Kuşatması", "Büyük Final: Göklerin Hakimi"
+        };
+
+        private static readonly string[] MissionPlaces =
+        {
+            "Çalışma Odası", "Alt Kat Salon", "Alt Kat Salon", "Alt Kat Kara Üssü",
+            "Banyo", "Üst Kat Amerikan Mutfak", "Üst Kat Hava Üssü", "Tüm Konak"
         };
 
         private static readonly string[] MissionDone =
         {
-            "GÖREV 1 TAMAMLANDI! Çalışma Odası Kapısı Açıldı — Alt kat karargahına in",
-            "GÖREV 2 TAMAMLANDI! Karargah düştü — Banyo kıyısına ilerle",
-            "GÖREV 3 TAMAMLANDI! Kıyı temizlendi — Üst kata, son hesaplaşmaya çık",
+            "GÖREV 1 TAMAMLANDI! Çalışma Odası Kapısı Açıldı — Alt kat salona in",
+            "GÖREV 2 TAMAMLANDI! Keşif tamam — salonda tank konvoyu görüldü",
+            "GÖREV 3 TAMAMLANDI! Konvoy dağıtıldı — sıra karargahta",
+            "GÖREV 4 TAMAMLANDI! Düşman telsizi sustu — banyo kıyısına ilerle",
+            "GÖREV 5 TAMAMLANDI! Küvet donanması battı — üst kat mutfağına çık",
+            "GÖREV 6 TAMAMLANDI! Mutfak ele geçirildi — düşman hava üssünü kuşat",
+            "GÖREV 7 TAMAMLANDI! Hava üssü düştü — Boss havalandı!",
             VictoryTitle
         };
 
-        // Aşama hedefleri (HUD 2. satırı) ve sayaç etiketleri — [görev][aşama]
-        private static readonly string[][] PhaseObjectives =
+        // Aşama hedefleri ({0} = aşamanın hedef sayısı; aşama başında bir kez biçimlenir) ve sayaç etiketleri — [görev][aşama]
+        private static readonly string[][] PhaseGoals =
         {
-            new[]
-            {
-                "Atış poligonu: odadaki hedef vazoları kır",
-                "Eğitim mevzilerini sustur: tank, piyade ve talim uçağı",
-                "Devriye kolu geliyor: 3 düşman avcıyı düşür",
-                "Teknoloji Seviyesi 2'ye ulaş: yıldızları topla"
-            },
-            new[]
-            {
-                "Karargahı vur: telsiz/radar kulesini ve muhafızları yok et",
-                "Savunma hattını kır: tanklar, uçaksavarlar ve mangalar",
-                "Karşı saldırı! Devriye uçaklarını düşür"
-            },
-            new[]
-            {
-                "Çıkarma filosu: küvetteki savaş gemilerini batır",
-                "Kıyı bataryaları: lavabo kenarı uçaksavarlarını sustur",
-                "Hava koruması kalktı: banyo avcılarını düşür"
-            },
-            new[]
-            {
-                "Üst kat kara üssünü yok et (telsiz, tank, uçaksavar)",
-                "Amerikan mutfak tezgahındaki savunma mevzisini temizle",
-                "Düşman hava üssü kulesini ve üs filosunu yok et",
-                "BOSS: Ağır zırhlı komutan uçağını ve eskortlarını düşür"
-            }
+            new[] { "{0} eğitim hedefini (vazo) vur", "{0} devriye uçağını düşür", "Teknoloji Seviyesi 2'ye ulaş: {0} yıldız topla" },
+            new[] { "{0} ileri karakol askerini temizle", "{0} keşif uçağını düşür" },
+            new[] { "{0} tankı imha et", "Konvoyu koruyan {0} uçaksavarı sustur" },
+            new[] { "Karargah savunma hattını yok et ({0} birim)", "Komuta çadırını ve telsiz antenini havaya uçur ({0} hedef)", "Karşı saldırıya geçen {0} uçağı düşür" },
+            new[] { "Küvetteki {0} savaş gemisini batır", "Lavabo üstü ve kıyı bataryalarını sustur ({0} birim)", "{0} hava koruması avcısını düşür" },
+            new[] { "Mutfak adası savunma mevzisini temizle ({0} birim)", "{0} porselen siperi kır", "{0} devriye uçağını düşür" },
+            new[] { "Üs savunma hattını yok et ({0} birim)", "Kontrol kulesini ve hangarı yık ({0} hedef)", "Pistten kalkan {0} uçaklık filoyu düşür" },
+            new[] { "Seçkin hava filosunu yen ({0} uçak)", "BOSS: Ağır zırhlı komutan uçağını düşür" }
         };
 
         private static readonly string[][] PhaseCounters =
         {
-            new[] { "Kırılacak hedef", "Kalan mevzi", "Kalan avcı", "Gereken yıldız" },
-            new[] { "Kalan karargah hedefi", "Kalan savunma birimi", "Kalan uçak" },
+            new[] { "Kırılacak hedef", "Kalan uçak", "Gereken yıldız" },
+            new[] { "Kalan asker", "Kalan uçak" },
+            new[] { "Kalan tank", "Kalan uçaksavar" },
+            new[] { "Kalan savunma birimi", "Kalan hedef", "Kalan uçak" },
             new[] { "Kalan gemi", "Kalan batarya", "Kalan uçak" },
-            new[] { "Kalan üs hedefi", "Kalan mevzi birimi", "Kalan üs hedefi", "Kalan uçak" }
+            new[] { "Kalan mevzi birimi", "Kırılacak siper", "Kalan uçak" },
+            new[] { "Kalan savunma birimi", "Kalan yapı", "Kalan uçak" },
+            new[] { "Kalan uçak", "Boss" }
         };
 
-        // Görev grupları (Stage sırasıyla aynı)
-        private const int GroupStudy = 0, GroupSalon = 1, GroupBathroom = 2, GroupUpper = 3;
-        private const int TechPhase = 3;   // Görev 1'in son aşaması: Teknoloji Seviyesi koşulu
+        private const int StudyMission = 0, KitchenMission = 5;
+        private const int TechPhase = 2;            // Görev 1'in son aşaması: Teknoloji Seviyesi koşulu
         private const int RequiredTechLevel = 2;
 
-        [Tooltip("Görev 1 (çalışma odası) birim / kapı anahtarı adında geçen kelime.")]
+        [Tooltip("Çalışma odası birim / kapı anahtarı adında geçen kelime.")]
         [SerializeField] private string _studyKeyword = "Library";
-        [Tooltip("Görev 3 (banyo) birim / kapı anahtarı adında geçen kelime.")]
+        [Tooltip("Banyo birim adında geçen kelime.")]
         [SerializeField] private string _bathroomKeyword = "Bathroom";
-        [Tooltip("Görev 4 (üst kat) birim adında geçen kelime.")]
+        [Tooltip("Üst kat birim adında geçen kelime.")]
         [SerializeField] private string _upperKeyword = "Upper";
         [SerializeField] private float _deactivateDelay = 4f;
         [Tooltip("Zafer ekranından bu kadar (gerçek) sn sonra oyun durdurulur.")]
         [SerializeField] private float _victoryPauseDelay = 1.5f;
 
         [Header("Taktik aşamalar")]
-        [Tooltip("Öneksiz birimler: bu yüksekliğin üstü üst kat (Görev 4) sayılır.")]
+        [Tooltip("Öneksiz birimler: bu yüksekliğin üstü üst kat sayılır.")]
         [SerializeField] private float _upperFloorHeight = 30f;
-        [Tooltip("Avcı Okulu atış poligonu: çalışma odası hacmi (hedef vazolar bu kutudaki kırılabilir eşyalardır).")]
+        [Tooltip("Avcı Okulu: çalışma odası hacmi (hedef vazolar bu kutudaki kırılabilir eşyalardır).")]
         [SerializeField] private Bounds _studyVolume = new Bounds(new Vector3(94.5f, 17f, 149f), new Vector3(96f, 36f, 68f));
+        [Tooltip("Mutfak Baskını: Amerikan mutfak hacmi (porselen siperler bu kutudaki kırılabilir eşyalardır).")]
+        [SerializeField] private Bounds _kitchenVolume = new Bounds(new Vector3(25.5f, 51.4f, -3.7f), new Vector3(38.4f, 33f, 49.2f));
         [SerializeField] private int _rangeTargetQuota = 6;
+        [SerializeField] private int _porcelainQuota = 5;
         [Tooltip("Odada kırılacak eşya kalmadıysa Teknoloji Seviyesi 2 bu kadar sn sonra komutanlıkça verilir (kilitlenme olmaz).")]
         [SerializeField] private float _techGrantDelay = 12f;
 
         private struct Tracked
         {
             public ITargetable Target;
-            public BreakableProp Prop;   // atış poligonu hedefi (Target yerine)
+            public BreakableProp Prop;   // vazo / porselen hedefi (Target yerine)
             public GameObject GameObject;
-            public int Group;
+            public int Group;            // görev indeksi (0–7) ya da Excluded
             public int Phase;
             public bool IsFighter;
-            public bool IsStructure;   // kule / telsiz: sahnenin parçası, görev başlamadan da görünür kalır
+            public bool IsStructure;     // kule / çadır / telsiz: sahnenin parçası, görev başlamadan da görünür kalır
             public bool Killed;
             public float DeactivateAt;
         }
@@ -143,26 +137,36 @@ namespace AirfixDogfighter.Core
 
         /// <summary>Görev aşaması ya da kalan hedef sayısı değiştiğinde.</summary>
         public event Action Changed;
+        /// <summary>Yeni görev başladığında (HUD görev kartı).</summary>
+        public event Action MissionStarted;
 
         private Tracked[] _enemies = Array.Empty<Tracked>();
         private DoorSwitchTarget[] _switches = Array.Empty<DoorSwitchTarget>();
         private float _victoryTime = -1f;
         private float _techGrantAt = -1f;
 
-        public Stage CurrentStage { get; private set; } = Stage.ClearStudy;
+        public Stage CurrentStage { get; private set; } = Stage.Mission1;
+        public bool IsStoryMission => CurrentStage < Stage.Victory;
+        public int MissionIndex => (int)CurrentStage;
+        public int TotalMissions => MissionCount;
+        public string MissionName => IsStoryMission ? MissionNames[MissionIndex] : string.Empty;
+        public string MissionPlace => IsStoryMission ? MissionPlaces[MissionIndex] : string.Empty;
         /// <summary>Aktif görevin aşaması (0'dan) ve aşama sayısı.</summary>
         public int Phase { get; private set; }
-        public int PhaseCount => CurrentStage <= Stage.ClearUpper ? PhaseObjectives[(int)CurrentStage].Length : 0;
+        public int PhaseCount => IsStoryMission ? PhaseGoals[MissionIndex].Length : 0;
         public int Remaining { get; private set; } = -1;
         public int StageTotal { get; private set; }
         /// <summary>Serbest Uçuş modunda (görev yok, kapılar açık).</summary>
         public bool IsFreeFlight { get; private set; }
         /// <summary>Düşürülen / yok edilen düşman sayısı (Hikaye: zafer ekranı, Serbest Uçuş: HUD).</summary>
         public int Kills { get; private set; }
-        public string Title => TitleOf(CurrentStage);
-        /// <summary>Aktif aşamanın hedefi ("AŞAMA 2/4 • ..."); Zafer / Serbest Uçuş'ta boş.</summary>
+        /// <summary>"GÖREV 3/8: Tank Konvoyu Pususu"</summary>
+        public string Title { get; private set; } = string.Empty;
+        /// <summary>Aktif aşamanın net hedefi ("4 tankı imha et").</summary>
+        public string Goal { get; private set; } = string.Empty;
+        /// <summary>HUD satırı: "AŞAMA 1/2  •  4 tankı imha et"; Zafer / Serbest Uçuş'ta boş.</summary>
         public string Objective { get; private set; } = string.Empty;
-        public string CounterLabel => CurrentStage <= Stage.ClearUpper ? PhaseCounters[(int)CurrentStage][Phase] : "Kalan düşman";
+        public string CounterLabel => IsStoryMission ? PhaseCounters[MissionIndex][Phase] : "Kalan düşman";
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ResetStatics()
@@ -212,22 +216,25 @@ namespace AirfixDogfighter.Core
             DestructibleTarget[] structures = FindObjectsByType<DestructibleTarget>(FindObjectsInactive.Include, FindObjectsSortMode.None);
             // Kırılabilir eşyalar sahne yüklenince (Start'tan önce) BreakableRewardSystem tarafından eklenir
             BreakableProp[] props = FindObjectsByType<BreakableProp>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
+            bool story = GameSettings.Mode != GameMode.FreeFlight;
 
             _enemies = new Tracked[fighters.Length + units.Length + structures.Length + props.Length];
             int n = 0;
-            for (int i = 0; i < fighters.Length; i++) _enemies[n++] = Track(fighters[i], null, fighters[i].gameObject, true);
-            for (int i = 0; i < units.Length; i++) _enemies[n++] = Track(units[i], null, units[i].gameObject, false);
-            // Görev yapıları (kule, telsiz): yalnızca görev önekli olanlar (serbest balon hedefleri görev dışı)
+            for (int i = 0; i < fighters.Length; i++) _enemies[n++] = Track(fighters[i], fighters[i].gameObject, true, false);
+            for (int i = 0; i < units.Length; i++) _enemies[n++] = Track(units[i], units[i].gameObject, false, units[i] is ToyTankAI);
+            // Görev yapıları (kule, çadır, telsiz): yalnızca görev önekli olanlar (serbest balon hedefleri görev dışı)
             for (int i = 0; i < structures.Length; i++)
             {
-                if (HasMissionPrefix(structures[i].name)) _enemies[n++] = Track(structures[i], null, structures[i].gameObject, false);
+                if (HasMissionPrefix(structures[i].name)) _enemies[n++] = Track(structures[i], structures[i].gameObject, false, false);
             }
-            if (GameSettings.Mode != GameMode.FreeFlight)
+            if (story)
             {
-                // Avcı Okulu atış poligonu: çalışma odasındaki kırılabilir eşyalar
+                // Vazo hedefleri (çalışma odası) ve porselen siperler (mutfak): yalnızca Hikaye'de izlenir
                 for (int i = 0; i < props.Length; i++)
                 {
-                    if (_studyVolume.Contains(props[i].transform.position)) _enemies[n++] = Track(null, props[i], props[i].gameObject, false);
+                    Vector3 p = props[i].transform.position;
+                    if (_studyVolume.Contains(p)) _enemies[n++] = TrackProp(props[i], StudyMission, 0);
+                    else if (_kitchenVolume.Contains(p)) _enemies[n++] = TrackProp(props[i], KitchenMission, 1);
                 }
             }
             if (n < _enemies.Length) Array.Resize(ref _enemies, n);   // Start'ta bir kez
@@ -235,13 +242,13 @@ namespace AirfixDogfighter.Core
             _switches = FindObjectsByType<DoorSwitchTarget>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
             AttachRunwayResupply();
 
-            if (GameSettings.Mode == GameMode.FreeFlight) StartFreeFlight();
-            else StartStory();
+            if (story) StartStory();
+            else StartFreeFlight();
 
             CacheVenueLights();
         }
 
-        /// <summary>Oyuncu uçağına pist ikmal bileşeni (sahneye kaydedilmez; her iki modda).</summary>
+        /// <summary>Oyuncu uçağına pist ikmal / otomatik iniş bileşeni (sahneye kaydedilmez; her iki modda).</summary>
         private static void AttachRunwayResupply()
         {
             AircraftController player = FindAnyObjectByType<AircraftController>();
@@ -257,11 +264,7 @@ namespace AirfixDogfighter.Core
                 if (_enemies[i].Prop == null && !_enemies[i].IsStructure && _enemies[i].GameObject != null) _enemies[i].GameObject.SetActive(false);
             }
             SetSwitchesLocked(_studyKeyword, true);
-
-            CurrentStage = Stage.ClearStudy;
-            ActivateMission(GroupStudy);
-            Notify(Title);
-            EnterPhase(0, false);
+            EnterStage(Stage.Mission1);
             Evaluate(true);
         }
 
@@ -270,6 +273,7 @@ namespace AirfixDogfighter.Core
         {
             IsFreeFlight = true;
             CurrentStage = Stage.FreeFlight;
+            Title = FreeFlightTitle;
             Objective = string.Empty;
             for (int i = 0; i < _enemies.Length; i++)
             {
@@ -379,60 +383,76 @@ namespace AirfixDogfighter.Core
 
         // ---------------------------------------------------------------- Hedef sınıflandırma (Start'ta bir kez)
 
-        private Tracked Track(ITargetable target, BreakableProp prop, GameObject go, bool isFighter)
+        private Tracked Track(ITargetable target, GameObject go, bool isFighter, bool isTank)
         {
-            int group = prop != null ? GroupStudy : GroupOf(go.name, go.transform.position.y);
+            int code = Classify(go.name, go.transform.position.y, isFighter, isTank);
             return new Tracked
             {
                 Target = target,
-                Prop = prop,
                 GameObject = go,
-                Group = group,
-                Phase = prop != null ? 0 : PhaseOf(group, go.name, isFighter),
+                Group = code < 0 ? Excluded : code / 10,
+                Phase = code < 0 ? 0 : code % 10,
                 IsFighter = isFighter,
                 IsStructure = target is DestructibleTarget
             };
         }
+
+        private static Tracked TrackProp(BreakableProp prop, int mission, int phase)
+        {
+            return new Tracked { Prop = prop, GameObject = prop.gameObject, Group = mission, Phase = phase };
+        }
+
+        private static int Code(int mission, int phase) => mission * 10 + phase;
 
         private static bool HasMissionPrefix(string unitName)
         {
             return unitName.Length > 3 && unitName[0] == 'M' && unitName[2] == '_' && unitName[1] >= '1' && unitName[1] <= '4';
         }
 
-        private int GroupOf(string unitName, float height)
+        /// <summary>
+        /// Birimin seferdeki yeri (görev*10 + aşama) ya da Excluded. Önekler: M1_ çalışma odası, M2_ alt kat salon / kara üssü,
+        /// M3_ banyo, M4_ üst kat (mutfak, kara üssü, hava üssü, final); "Wing_&lt;Oda&gt;_" oda birimleri; önek yoksa yükseklik
+        /// (üst kat / salon) ve tür (avcı / tank / asker).
+        /// </summary>
+        private int Classify(string n, float height, bool fighter, bool tank)
         {
-            // Görev birimleri (editör kurucusu): "M1_" … "M4_" öneki
-            if (HasMissionPrefix(unitName)) return unitName[1] - '1';
-            // Oda birimleri: "Wing_<Oda>_…" (konak birimlerinin adındaki mobilya adı yanlış eşleşmesin diye yalnızca Wing_ önekli adlar)
-            if (unitName.StartsWith("Wing_", StringComparison.Ordinal))
+            if (n.StartsWith("Wing_", StringComparison.Ordinal))
             {
-                if (Has(unitName, _studyKeyword)) return GroupStudy;
-                if (Has(unitName, _bathroomKeyword)) return GroupBathroom;
-                if (Has(unitName, _upperKeyword)) return GroupUpper;
+                if (Has(n, _studyKeyword)) return Excluded;   // Avcı Okulu yalnızca vazolar + 2 devriye uçağı
+                if (Has(n, _bathroomKeyword)) return fighter ? Code(4, 2) : Code(4, 1);   // küvet askeri dahil kıyı mevzisi (gemi sayılmaz)
+                if (Has(n, _upperKeyword)) return fighter ? Code(7, 0) : Code(6, 0);
             }
-            // Öneksiz konak birimleri: üst kattakiler (masa / kitaplık üstü dahil) son göreve
-            return height > _upperFloorHeight ? GroupUpper : GroupSalon;
-        }
 
-        /// <summary>Taktik aşama: görev içinde hangi hedefin hangi aşamada sayıldığı (sınıf yorumu: aşama listesi).</summary>
-        private static int PhaseOf(int group, string unitName, bool isFighter)
-        {
-            switch (group)
+            if (HasMissionPrefix(n))
             {
-                case GroupStudy:
-                    // 0: vazolar (Prop), 1: eğitim mevzileri (Wing_Library), 2: M1_ devriye avcıları
-                    return HasMissionPrefix(unitName) && isFighter ? 2 : 1;
-                case GroupSalon:
-                    if (Has(unitName, "Radar") || Has(unitName, "Base_Soldier")) return 0;
-                    return isFighter ? 2 : 1;
-                case GroupBathroom:
-                    if (Has(unitName, "Destroyer") || Has(unitName, "Gunboat") || Has(unitName, "Bathtub")) return 0;
-                    return isFighter ? 2 : 1;
-                default:
-                    if (Has(unitName, "Kitchen")) return 1;
-                    if (Has(unitName, "Airbase")) return 2;
-                    return isFighter ? 3 : 0;
+                switch (n[1])
+                {
+                    case '1':
+                        return fighter && (Has(n, "Fighter_1") || Has(n, "Fighter_2")) ? Code(0, 1) : Excluded;
+                    case '2':
+                        if (Has(n, "Radar") || Has(n, "Command")) return Code(3, 1);
+                        if (Has(n, "Base_Tank_1")) return Code(2, 0);
+                        if (Has(n, "StairFoot_AA") || Has(n, "Convoy")) return Code(2, 1);
+                        if (fighter) return Has(n, "Fighter_1") ? Code(1, 1) : Code(3, 2);
+                        return Code(3, 0);
+                    case '3':
+                        if (Has(n, "Destroyer") || Has(n, "Gunboat")) return Code(4, 0);
+                        return fighter ? Code(4, 2) : Code(4, 1);
+                    default:
+                        if (Has(n, "Kitchen")) return Code(5, 0);
+                        if (Has(n, "Elite_4") || Has(n, "Elite_5")) return Code(5, 2);
+                        if (Has(n, "Airbase_Tower") || Has(n, "Airbase_Hangar")) return Code(6, 1);
+                        if (Has(n, "Airbase")) return Code(6, 2);
+                        if (Has(n, "Boss")) return Code(7, 1);
+                        if (fighter) return Code(7, 0);
+                        return Code(6, 0);
+                }
             }
+
+            // Öneksiz konak birimleri
+            if (height > _upperFloorHeight) return fighter ? Code(7, 0) : Code(6, 0);
+            if (fighter) return Code(1, 1);
+            return tank ? Code(2, 0) : Code(1, 0);
         }
 
         private static bool Has(string text, string word)
@@ -469,7 +489,7 @@ namespace AirfixDogfighter.Core
             for (int i = 0; i < _enemies.Length; i++)
             {
                 ref Tracked e = ref _enemies[i];
-                if (e.GameObject == null) continue;
+                if (e.GameObject == null || e.Group == Excluded) continue;
 
                 if (!e.Killed)
                 {
@@ -494,11 +514,11 @@ namespace AirfixDogfighter.Core
         /// </summary>
         private void UpdateTechGrant()
         {
-            if (CurrentStage != Stage.ClearStudy || Phase != TechPhase || TechLevelManager.Level >= RequiredTechLevel) return;
+            if (CurrentStage != Stage.Mission1 || Phase != TechPhase || TechLevelManager.Level >= RequiredTechLevel) return;
 
             if (_techGrantAt < 0f)
             {
-                if (CountAliveProps() == 0) _techGrantAt = Time.time + _techGrantDelay;
+                if (CountAliveProps(StudyMission) == 0) _techGrantAt = Time.time + _techGrantDelay;
                 return;
             }
             if (Time.time < _techGrantAt) return;
@@ -508,12 +528,12 @@ namespace AirfixDogfighter.Core
             Notify(TechGrantMessage);
         }
 
-        private int CountAliveProps()
+        private int CountAliveProps(int mission)
         {
             int count = 0;
             for (int i = 0; i < _enemies.Length; i++)
             {
-                if (_enemies[i].Prop != null && _enemies[i].Prop.IsAlive) count++;
+                if (_enemies[i].Group == mission && _enemies[i].Prop != null && _enemies[i].Prop.IsAlive) count++;
             }
             return count;
         }
@@ -521,7 +541,7 @@ namespace AirfixDogfighter.Core
         private void Evaluate(bool force)
         {
             int remaining = RemainingForPhase();
-            while (remaining == 0 && CurrentStage != Stage.Victory)
+            while (remaining == 0 && IsStoryMission)
             {
                 if (Phase + 1 < PhaseCount)
                 {
@@ -541,12 +561,12 @@ namespace AirfixDogfighter.Core
             Changed?.Invoke();
         }
 
-        /// <summary>Aşamaya geçiş: avcıları kalkar, hedef metni ve sayaç toplamı yenilenir, bildirim gösterilir.</summary>
+        /// <summary>Aşamaya geçiş: avcıları kalkar, hedef metni ve sayaç toplamı kurulur (yalnızca burada string), bildirim gösterilir.</summary>
         private void EnterPhase(int phase, bool announce)
         {
             Phase = phase;
             _techGrantAt = -1f;
-            int group = (int)CurrentStage;
+            int group = MissionIndex;
             for (int i = 0; i < _enemies.Length; i++)
             {
                 ref Tracked e = ref _enemies[i];
@@ -556,20 +576,21 @@ namespace AirfixDogfighter.Core
                 }
             }
 
-            Objective = "AŞAMA " + (phase + 1) + "/" + PhaseCount + "  •  " + PhaseObjectives[group][phase];
             StageTotal = TotalForPhase();
+            Goal = string.Format(PhaseGoals[group][phase], StageTotal);
+            Objective = "AŞAMA " + (phase + 1) + "/" + PhaseCount + "  •  " + Goal;
             if (announce) Notify(Objective);
         }
 
-        /// <summary>Biten görevin ödülü: kapı açılır + "GÖREV n TAMAMLANDI!" bildirimi.</summary>
+        /// <summary>Biten görevin ödülü: (Görev 1) kapı açılır + "GÖREV n TAMAMLANDI!" bildirimi.</summary>
         private void CompleteStage(Stage stage)
         {
-            if (stage == Stage.ClearStudy)
+            if (stage == Stage.Mission1)
             {
                 SetSwitchesLocked(_studyKeyword, false);
                 OpenSwitches(_studyKeyword);
             }
-            if (stage < Stage.ClearUpper) Notify(MissionDone[(int)stage]);
+            if (stage < Stage.Mission8) Notify(MissionDone[(int)stage]);
         }
 
         private void EnterStage(Stage stage)
@@ -579,17 +600,22 @@ namespace AirfixDogfighter.Core
             {
                 Phase = 0;
                 StageTotal = 0;
+                Title = VictoryTitle;
+                Goal = string.Empty;
                 Objective = string.Empty;
                 _victoryTime = Time.unscaledTime;
                 Notify(VictoryTitle);
                 return;
             }
 
-            ActivateMission((int)stage);
+            Title = "GÖREV " + (MissionIndex + 1) + "/" + MissionCount + ": " + MissionNames[MissionIndex];
+            ActivateMission(MissionIndex);
             EnterPhase(0, false);
+            // Görev adı + hedef HUD görev kartında gösterilir; bildirim şeridinde "GÖREV n TAMAMLANDI" mesajı kalır
+            MissionStarted?.Invoke();
         }
 
-        /// <summary>Görev başı: o görevin tüm yer birimleri ve yapıları etkinleşir (avcılar kendi aşamalarında).</summary>
+        /// <summary>Görev başı: o görevin tüm yer birimleri etkinleşir (avcılar kendi aşamalarında).</summary>
         private void ActivateMission(int group)
         {
             for (int i = 0; i < _enemies.Length; i++)
@@ -602,12 +628,20 @@ namespace AirfixDogfighter.Core
             }
         }
 
+        /// <summary>Kotalı (vazo / porselen) aşama: tüm eşyaları kırmak gerekmez; -1 = kota yok.</summary>
+        private int QuotaFor(int group, int phase)
+        {
+            if (group == StudyMission && phase == 0) return _rangeTargetQuota;
+            if (group == KitchenMission && phase == 1) return _porcelainQuota;
+            return -1;
+        }
+
         private int RemainingForPhase()
         {
-            if (CurrentStage > Stage.ClearUpper) return 0;
-            int group = (int)CurrentStage;
+            if (!IsStoryMission) return 0;
+            int group = MissionIndex;
 
-            if (group == GroupStudy && Phase == TechPhase)
+            if (group == StudyMission && Phase == TechPhase)
             {
                 return TechLevelManager.Level >= RequiredTechLevel ? 0 : Mathf.Max(1, TechLevelManager.StarsRequired - TechLevelManager.Stars);
             }
@@ -620,26 +654,22 @@ namespace AirfixDogfighter.Core
                 else alive++;
             }
 
-            if (group == GroupStudy && Phase == 0)
-            {
-                // Atış poligonu: kotaya ulaşmak yeter (tüm eşyaları kırmak gerekmez)
-                int quota = Mathf.Min(_rangeTargetQuota, alive + killed);
-                return Mathf.Max(0, quota - killed);
-            }
-            return alive;
+            int quota = QuotaFor(group, Phase);
+            return quota < 0 ? alive : Mathf.Max(0, Mathf.Min(quota, alive + killed) - killed);
         }
 
         private int TotalForPhase()
         {
-            int group = (int)CurrentStage;
-            if (group == GroupStudy && Phase == TechPhase) return TechLevelManager.Level >= RequiredTechLevel ? 0 : TechLevelManager.StarsRequired;
+            int group = MissionIndex;
+            if (group == StudyMission && Phase == TechPhase) return TechLevelManager.Level >= RequiredTechLevel ? 0 : TechLevelManager.StarsRequired;
 
             int count = 0;
             for (int i = 0; i < _enemies.Length; i++)
             {
                 if (_enemies[i].Group == group && _enemies[i].Phase == Phase && _enemies[i].GameObject != null) count++;
             }
-            return group == GroupStudy && Phase == 0 ? Mathf.Min(_rangeTargetQuota, count) : count;
+            int quota = QuotaFor(group, Phase);
+            return quota < 0 ? count : Mathf.Min(quota, count);
         }
 
         private void SetSwitchesLocked(string keyword, bool locked)
@@ -658,12 +688,6 @@ namespace AirfixDogfighter.Core
                 DoorSwitchTarget sw = _switches[i];
                 if (sw != null && !sw.IsLinkedCopy && Has(sw.name, keyword)) sw.ForceOpen();
             }
-        }
-
-        private static string TitleOf(Stage stage)
-        {
-            if (stage <= Stage.ClearUpper) return MissionTitles[(int)stage];
-            return stage == Stage.FreeFlight ? FreeFlightTitle : VictoryTitle;
         }
 
         private void OnSwitchActivated(DoorSwitchTarget sw)

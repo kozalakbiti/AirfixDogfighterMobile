@@ -54,6 +54,28 @@ namespace AirfixDogfighter.Flight
         private float _rocketCarry;
         private bool _hasFlown;
 
+        [Header("Otomatik pist inişi")]
+        [SerializeField] private string _asphaltName = "Runway_Asphalt";
+        [Tooltip("Asfaltın en fazla bu kadar üstündeyken yaklaşma sayılır.")]
+        [SerializeField] private float _approachHeight = 6f;
+        [Tooltip("Pist başından önce yaklaşma kabul edilen mesafe.")]
+        [SerializeField] private float _approachDistance = 12f;
+        [SerializeField] private float _approachWidthMargin = 2.5f;
+        [Tooltip("Teker koyduktan sonra önde kalması gereken en az pist uzunluğu.")]
+        [SerializeField] private float _minRollout = 6f;
+
+        public const string LandingMessage = "PİST YAKALANDI — OTOMATİK İNİŞ...";
+        /// <summary>Otomatik iniş animasyonu sürüyor (HUD bandı).</summary>
+        public bool IsLanding { get; private set; }
+
+        private bool _hasRunway;
+        private Vector3 _runwayAxis;
+        private Vector3 _runwaySide;
+        private Vector3 _runwayCenter;
+        private Vector3 _landDirection;
+        private float _halfLength;
+        private float _halfWidth;
+
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ResetStatics()
         {
@@ -95,11 +117,70 @@ namespace AirfixDogfighter.Flight
             Vector3 min = _zone.min - new Vector3(_zoneMargin, 1f, _zoneMargin);
             Vector3 max = _zone.max + new Vector3(_zoneMargin, 3f, _zoneMargin);
             _zone.SetMinMax(min, max);
+
+            // Otomatik iniş: asfaltın ekseni (pist kökünün ileri yönü), merkezi, yarı uzunluk / genişliği
+            for (int i = 0; i < renderers.Length; i++)
+            {
+                if (renderers[i].name != _asphaltName) continue;
+                Bounds asphalt = renderers[i].bounds;
+                _runwayAxis = runway.transform.forward;
+                _runwayAxis.y = 0f;
+                _runwayAxis.Normalize();
+                _runwaySide = new Vector3(_runwayAxis.z, 0f, -_runwayAxis.x);
+                _runwayCenter = asphalt.center;
+                _runwayCenter.y = asphalt.max.y;
+                _halfLength = Mathf.Abs(Vector3.Dot(asphalt.extents, new Vector3(Mathf.Abs(_runwayAxis.x), 0f, Mathf.Abs(_runwayAxis.z))));
+                _halfWidth = Mathf.Abs(Vector3.Dot(asphalt.extents, new Vector3(Mathf.Abs(_runwaySide.x), 0f, Mathf.Abs(_runwaySide.z))));
+                _hasRunway = _halfLength > 1f;
+                break;
+            }
+        }
+
+        /// <summary>
+        /// Pist yaklaşması: havada (kalkış tırmanışı bitmiş, tırmanmıyor), en düşük hızda (fren / gaz kolu en altta), burun aşağı
+        /// ya da düz, pist eksenine ±40° hizalı,
+        /// asfaltın en fazla _approachHeight üstünde ve pist başından _approachDistance içinde (önünde en az _minRollout pist kalmış).
+        /// </summary>
+        private bool InApproach()
+        {
+            if (!_hasRunway || _aircraft.IsGrounded || _aircraft.IsAutoLanding || _aircraft.IsDestroyed) return false;
+            // Kalkıştan hemen sonra pist üstünde yavaş tırmanan uçak yeniden indirilmesin: yalnızca alçalırken / düz uçuşta
+            if (_aircraft.IsClimbingOut || _aircraft.VerticalSpeed > 0.3f) return false;
+            if (_aircraft.CurrentSpeed > _aircraft.SlowFlightSpeed) return false;
+
+            Vector3 offset = _transform.position - _runwayCenter;
+            float height = offset.y;
+            if (height > _approachHeight || height < -0.5f) return false;
+            if (Mathf.Abs(Vector3.Dot(offset, _runwaySide)) > _halfWidth + _approachWidthMargin) return false;
+
+            Vector3 forward = _transform.forward;
+            if (forward.y > 0.08f) return false;   // burun düz ya da aşağıda (≈ 4.5°'den dik tırmanış yok)
+            forward.y = 0f;
+            float flat = forward.magnitude;
+            if (flat < 0.3f) return false;
+            float align = Vector3.Dot(forward / flat, _runwayAxis);
+            if (Mathf.Abs(align) < 0.75f) return false;
+
+            float direction = align > 0f ? 1f : -1f;
+            float along = Vector3.Dot(offset, _runwayAxis) * direction;   // uçuş yönünde pist merkezine göre konum
+            if (along < -(_halfLength + _approachDistance) || along > _halfLength - _minRollout) return false;
+
+            _landDirection = _runwayAxis * direction;
+            return true;
         }
 
         private void Update()
         {
             if (_aircraft == null) return;
+
+            if (IsLanding)
+            {
+                if (!_aircraft.IsAutoLanding) SetLanding(false);
+            }
+            else if (InApproach() && _aircraft.BeginAutoLand(_landDirection, _runwayCenter))
+            {
+                SetLanding(true);
+            }
             // Yalnızca bir uçuştan sonra piste inince (açılıştaki pist başlangıcı ikmal sayılmaz)
             if (!_hasFlown)
             {
@@ -157,6 +238,12 @@ namespace AirfixDogfighter.Flight
 
             bool complete = health01 >= 0.999f && _aircraft.Fuel01 >= 0.999f && ammo01 >= 0.999f && rockets01 >= 0.999f;
             if (complete && !IsComplete) SetState(true, true);
+        }
+
+        private void SetLanding(bool landing)
+        {
+            IsLanding = landing;
+            StateChanged?.Invoke(this);
         }
 
         private bool IsFull()

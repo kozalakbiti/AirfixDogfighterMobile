@@ -15,9 +15,11 @@ namespace AirfixDogfighter.EditorTools
     /// ve mutfağa DOKUNMAZ; yalnızca görev hedefi ekler:
     ///  • Yapı hedefleri (DestructibleTarget): mevcut parçalar aynı konumda yeni bir sarmalayıcı altına alınır (görüntü değişmez).
     ///    M2_Radar_Tower = alt kat karargah telsiz/radar kulesi, M4_Base_Radio = üst kat üs telsizi,
-    ///    M4_Airbase_Tower = düşman hava üssü kontrol kulesi (+ kum torbaları).
+    ///    M2_Command_Tent = alt kat karargah komuta çadırı, M4_Airbase_Tower = düşman hava üssü kontrol kulesi (+ kum torbaları),
+    ///    M4_Airbase_Hangar = hava üssü hangar kabuğu (zemin kalır).
     ///  • Mevziler (Airfix_BaseDefense/Campaign_Posts): Amerikan mutfak adası tezgahında M4_Kitchen_ savunma mevzisi
-    ///    (2 uçaksavar, sabit tank, 3 asker) ve banyo lavabosu kenarında M3_SinkAA_ uçaksavar bataryası.
+    ///    (2 uçaksavar, sabit tank, 3 asker), banyo lavabosu kenarında M3_SinkAA_ uçaksavar bataryası ve salon zemininde
+    ///    tank konvoyunu koruyan M2_Convoy_AA_ uçaksavarları.
     ///    Yerler tezgah/lavabo üstünde düz, üstü boş noktalar taranarak bulunur.
     ///  "Airfix/9" Airfix_ArmyBases ve Airfix_BaseDefense köklerini yeniden kurar: ondan sonra bu adım tekrar çalıştırılmalıdır.
     /// </summary>
@@ -50,6 +52,8 @@ namespace AirfixDogfighter.EditorTools
                 report.Append("\n").Append(WrapStructure(bases, "GroundBase_Downstairs", "M2_Radar_Tower", IsRadio, 160f, new Color(0.35f, 0.38f, 0.3f), 1.2f));
                 report.Append("\n").Append(WrapStructure(bases, "GroundBase_Upstairs", "M4_Base_Radio", IsRadio, 160f, new Color(0.35f, 0.38f, 0.3f), 1.2f));
                 report.Append("\n").Append(WrapStructure(bases, "EnemyAirbase", "M4_Airbase_Tower", IsControlTower, 320f, new Color(0.75f, 0.72f, 0.62f), 1.8f));
+                report.Append("\n").Append(WrapStructure(bases, "GroundBase_Downstairs", "M2_Command_Tent", IsCommandTent, 180f, new Color(0.3f, 0.36f, 0.22f), 1.4f));
+                report.Append("\n").Append(WrapStructure(bases, "EnemyAirbase", "M4_Airbase_Hangar", IsHangar, 300f, new Color(0.45f, 0.42f, 0.36f), 1.8f));
             }
 
             Transform defense = FindSceneRoot(scene, BaseDefenseRootName)?.transform;
@@ -66,6 +70,7 @@ namespace AirfixDogfighter.EditorTools
 
                 report.Append("\n").Append(BuildKitchenPost(posts, player));
                 report.Append("\n").Append(BuildSinkBattery(posts, player));
+                report.Append("\n").Append(BuildConvoyEscort(posts, player));
             }
 
             Undo.CollapseUndoOperations(group);
@@ -84,6 +89,12 @@ namespace AirfixDogfighter.EditorTools
 
         private static bool IsControlTower(Transform t) =>
             t.parent != null && t.parent.name == "MiniatureAirfield" && (t.name.StartsWith("Tower_") || t.name == "Sandbags_Tower");
+
+        private static bool IsCommandTent(Transform t) => t.name == "Command_Tent";
+
+        // Hangar kabuğu (zemin yerinde kalır); yalnızca hava üssünün MiniatureAirfield kopyasında aranır
+        private static bool IsHangar(Transform t) =>
+            t.parent != null && t.parent.name == "MiniatureAirfield" && (t.name == "Hangar_Shell" || t.name == "Hangar_Ribs" || t.name == "Hangar_BackWall");
 
         /// <summary>baseName altında seçilen parçaları, aynı ebeveyn altında yeni sarmalayıcıya taşır (dünya konumu korunur).</summary>
         private static string WrapStructure(Transform bases, string baseName, string wrapperName, System.Func<Transform, bool> select, float health,
@@ -179,6 +190,17 @@ namespace AirfixDogfighter.EditorTools
                 new PostSlot(GroundModelKind.AaTurret, "M3_SinkAA_2", 54.3f, -88.9f, 1.35f, 2.2f, 0f),
             };
             return "Lavabo kenarı bataryası: " + PlaceSlots(posts, "Sink_Battery", BathroomSinkTop, slots, player, 4f);
+        }
+
+        /// <summary>Görev 3 (Tank Konvoyu Pususu): salon zemininde devriye tanklarının rotası yakınında iki koruma uçaksavarı.</summary>
+        private static string BuildConvoyEscort(Transform posts, AircraftController player)
+        {
+            var notes = new System.Text.StringBuilder("Konvoy koruma uçaksavarları:");
+            notes.Append(" ").Append(PlaceSlots(posts, "Convoy_Escort_A", new Bounds(new Vector3(16f, 0.25f, 6f), new Vector3(16f, 1.5f, 16f)),
+                new[] { new PostSlot(GroundModelKind.AaTurret, "M2_Convoy_AA_1", 16f, 6f, 1.35f, 2.2f, 0f) }, player, 7f));
+            notes.Append(" ").Append(PlaceSlots(posts, "Convoy_Escort_B", new Bounds(new Vector3(18f, 0.25f, 58f), new Vector3(16f, 1.5f, 16f)),
+                new[] { new PostSlot(GroundModelKind.AaTurret, "M2_Convoy_AA_2", 18f, 58f, 1.35f, 2.2f, 0f) }, player, 7f));
+            return notes.ToString();
         }
 
         private static string PlaceSlots(Transform posts, string folderName, Bounds area, PostSlot[] slots, AircraftController player, float maxShift)
