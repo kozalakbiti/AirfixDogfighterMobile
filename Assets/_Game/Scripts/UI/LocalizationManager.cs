@@ -12,7 +12,8 @@ namespace AirfixDogfighter.UI
     /// Merkezi TR / EN dil yöneticisi. Kaynak dil Türkçe: koddaki Türkçe metin aynı zamanda anahtardır;
     /// <see cref="T"/> İngilizce seçiliyken sözlükteki karşılığı döndürür (yoksa metnin kendisini). Biçimli metinler
     /// "{0}" şablonlarıyla <see cref="F(string, object)"/> üzerinden kurulur.
-    ///  • İlk açılış: cihaz dili Türkçe ise TR, değilse EN; seçim PlayerPrefs'e yazılır (GameSettings.Language).
+    ///  • Elle seçim yoksa: cihaz dili Türkçe ya da Android ülke ayarı "TR" ise TR, değilse EN (kaydedilmez);
+    ///    Ayarlar'dan yapılan seçim PlayerPrefs'e kalıcı yazılır (GameSettings.Language).
     ///  • Dil değişince <see cref="OnLanguageChanged"/> tetiklenir: LocalizedText etiketleri ve dinamik metin kuran
     ///    denetleyiciler (HUD, görev defteri, bildirimler) sahne yeniden yüklenmeden anında güncellenir.
     /// T() yalnızca sözlük araması yapar (allocation yok); F() yalnızca metin değişince çağrılır.
@@ -47,17 +48,21 @@ namespace AirfixDogfighter.UI
             }
             set
             {
+                // Ayarlar'dan elle seçim: aynı dil seçilse bile kalıcı kaydedilir (otomatik algılama artık devreye girmez)
                 if (!_loaded) Load();
-                if (value == _current) return;
-                _current = value;
                 PlayerPrefs.SetInt(LanguageKey, (int)value);
                 PlayerPrefs.Save();
+                if (value == _current) return;
+                _current = value;
                 Version++;
                 OnLanguageChanged?.Invoke();
             }
         }
 
         public static bool IsEnglish => Current == Language.English;
+
+        /// <summary>Kullanıcı dili Ayarlar'dan elle seçti mi?</summary>
+        public static bool HasManualLanguage => PlayerPrefs.HasKey(LanguageKey);
 
         private static void Load()
         {
@@ -67,10 +72,39 @@ namespace AirfixDogfighter.UI
                 _current = PlayerPrefs.GetInt(LanguageKey, 0) == (int)Language.English ? Language.English : Language.Turkish;
                 return;
             }
-            // İlk açılış: cihaz dili
-            _current = Application.systemLanguage == SystemLanguage.Turkish ? Language.Turkish : Language.English;
-            PlayerPrefs.SetInt(LanguageKey, (int)_current);
-            PlayerPrefs.Save();
+            // Elle seçim yok: cihaz dili / ülkesi. Sonuç kaydedilmez — yalnızca kullanıcının Ayarlar'daki seçimi kalıcıdır.
+            _current = DetectLanguage();
+        }
+
+        /// <summary>
+        /// Cihaz dili Türkçe VEYA Android bölge/ülke ayarı "TR" ise Türkçe; diğer tüm ülke ve dillerde English.
+        /// (Örn. telefon dili İngilizce ama ülke Türkiye → Türkçe.) Oyun başına bir kez.
+        /// </summary>
+        public static Language DetectLanguage()
+        {
+            if (Application.systemLanguage == SystemLanguage.Turkish) return Language.Turkish;
+            return string.Equals(DeviceCountry(), "TR", StringComparison.OrdinalIgnoreCase) ? Language.Turkish : Language.English;
+        }
+
+        /// <summary>Android: java.util.Locale.getDefault().getCountry() ("TR", "US"…); diğer platformlarda boş.</summary>
+        public static string DeviceCountry()
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            try
+            {
+                using (var localeClass = new AndroidJavaClass("java.util.Locale"))
+                using (AndroidJavaObject locale = localeClass.CallStatic<AndroidJavaObject>("getDefault"))
+                {
+                    return locale != null ? locale.Call<string>("getCountry") ?? string.Empty : string.Empty;
+                }
+            }
+            catch (Exception)
+            {
+                return string.Empty;   // JNI hatası: yalnızca cihaz diline göre karar verilir
+            }
+#else
+            return string.Empty;
+#endif
         }
 
         /// <summary>Türkçe kaynak metnin seçili dildeki karşılığı (sözlükte yoksa metnin kendisi).</summary>

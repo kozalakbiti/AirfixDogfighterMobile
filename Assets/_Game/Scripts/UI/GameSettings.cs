@@ -162,7 +162,7 @@ namespace AirfixDogfighter.UI
         // ---------------------------------------------------------------- Dil
 
         /// <summary>
-        /// Oyun dili (PlayerPrefs "Airfix_Language"). İlk açılışta cihaz dili Türkçe ise TR, değilse EN. Atanınca
+        /// Oyun dili (PlayerPrefs "Airfix_Language"). Elle seçim yoksa cihaz dili / Android ülkesi TR ise TR, değilse EN. Atanınca (elle seçim, kalıcı)
         /// LocalizationManager.OnLanguageChanged tetiklenir; sahne yeniden yüklenmeden tüm yazılar güncellenir.
         /// </summary>
         public static Language Language
@@ -175,17 +175,85 @@ namespace AirfixDogfighter.UI
         public static readonly string[] GraphicsQualityNames = { "Düşük", "Orta", "Yüksek" };
 
         /// <summary>
-        /// Grafik kalitesi: 0 = Düşük (giriş seviyesi telefonlar / yüksek FPS), 1 = Orta (mobilde varsayılan), 2 = Yüksek
-        /// (masaüstünde varsayılan). Atandığında aktif URP Asset'e ve açık sahneye anında uygulanır.
+        /// Grafik kalitesi: 0 = Düşük, 1 = Orta, 2 = Yüksek. Kullanıcı Ayarlar'dan seçtiyse o kayıt (PlayerPrefs) kullanılır;
+        /// seçmediyse cihaz donanımına göre otomatik ön ayar (DetectedGraphicsQuality). Otomatik değer kaydedilmez, böylece
+        /// kullanıcının elle seçimini asla ezmez. Atandığında aktif URP Asset'e ve açık sahneye anında uygulanır.
         /// </summary>
         public static int GraphicsQuality
         {
-            get => Mathf.Clamp(PlayerPrefs.GetInt(GraphicsQualityKey, Application.isMobilePlatform ? 1 : 2), 0, GraphicsQualityNames.Length - 1);
+            get => Mathf.Clamp(PlayerPrefs.HasKey(GraphicsQualityKey) ? PlayerPrefs.GetInt(GraphicsQualityKey) : DetectedGraphicsQuality,
+                0, GraphicsQualityNames.Length - 1);
             set
             {
                 PlayerPrefs.SetInt(GraphicsQualityKey, Mathf.Clamp(value, 0, GraphicsQualityNames.Length - 1));
+                PlayerPrefs.Save();
                 GraphicsQualityApplier.Apply();
             }
+        }
+
+        /// <summary>Kullanıcı grafik profilini Ayarlar'dan elle seçti mi?</summary>
+        public static bool HasManualGraphicsQuality => PlayerPrefs.HasKey(GraphicsQualityKey);
+
+        // Giriş seviyesi GPU'lar (normalize: küçük harf, boşluk / tire / "(tm)" yok → "Adreno (TM) 610" = "adreno610")
+        private static readonly string[] LowEndGpus =
+        {
+            "malig52", "malig57", "malig51", "malig31", "malit", "powervr",
+            "adreno5", "adreno610", "adreno612", "adreno613", "adreno618", "adreno619"
+        };
+
+        // Güçlü GPU'lar
+        private static readonly string[] HighEndGpus =
+        {
+            "malig615", "malig710", "malig715", "malig720", "malig925", "immortalis",
+            "adreno730", "adreno735", "adreno740", "adreno750", "adreno830"
+        };
+
+        private static int _detectedQuality = -1;
+
+        /// <summary>
+        /// Donanıma göre önerilen profil (bir kez hesaplanır, cache'lenir):
+        ///  • Düşük: giriş seviyesi GPU (Mali-G52/G57, Adreno 610/618, PowerVR…) VEYA RAM ≤ 6200 MB.
+        ///  • Yüksek: güçlü GPU (Mali-G615/G710/G715, Immortalis, Adreno 730/740/750…) VE RAM ≥ 7500 MB.
+        ///  • Diğer tüm cihazlar: Orta. Masaüstü / Editör (mobil olmayan): Yüksek (önceki varsayılan).
+        /// </summary>
+        public static int DetectedGraphicsQuality
+        {
+            get
+            {
+                if (_detectedQuality < 0) _detectedQuality = DetectGraphicsQuality(SystemInfo.graphicsDeviceName, SystemInfo.systemMemorySize, Application.isMobilePlatform);
+                return _detectedQuality;
+            }
+        }
+
+        /// <summary>Saf sınıflandırma (test edilebilir): GPU adı + RAM (MB) → 0 / 1 / 2.</summary>
+        public static int DetectGraphicsQuality(string gpuName, int ramMb, bool mobile)
+        {
+            if (!mobile) return 2;
+            string gpu = NormalizeGpu(gpuName);
+            if (ramMb <= 6200 || ContainsAny(gpu, LowEndGpus)) return 0;
+            if (ramMb >= 7500 && ContainsAny(gpu, HighEndGpus)) return 2;
+            return 1;
+        }
+
+        private static string NormalizeGpu(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return string.Empty;
+            return name.ToLowerInvariant().Replace("(tm)", string.Empty).Replace(" ", string.Empty).Replace("-", string.Empty);
+        }
+
+        private static bool ContainsAny(string value, string[] patterns)
+        {
+            for (int i = 0; i < patterns.Length; i++)
+            {
+                if (value.IndexOf(patterns[i], System.StringComparison.Ordinal) >= 0) return true;
+            }
+            return false;
+        }
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetDetectionCache()
+        {
+            _detectedQuality = -1;
         }
         /// <summary>Kayıtlı ses seviyesini AudioListener'a uygular (sahne açılışında bir kez).</summary>
         public static void ApplyAudio()
