@@ -39,7 +39,13 @@ namespace AirfixDogfighter.UI
         private GameObject _resupplyBar;
 
         // Görev kartı (büyük harf: Türkçe kültür, "i" → "İ")
-        private static string UpperTr(string s) => s.Replace('i', 'İ').ToUpperInvariant();   // kültürden bağımsız (mobil)
+        private static readonly System.Globalization.CultureInfo Turkish = new System.Globalization.CultureInfo("tr-TR");
+
+        /// <summary>
+        /// Türkçe büyük harf (i → İ, ı → I): "Avcı Okulu" → "AVCI OKULU". Bazı mobil çalışma zamanlarında kültür verisi
+        /// eksik olabilir; o durumda da doğru sonuç için i/ı önce elle çevrilir. Yalnızca görev kartı açılırken çağrılır.
+        /// </summary>
+        private static string UpperTr(string s) => s.Replace('i', 'İ').Replace('ı', 'I').ToUpper(Turkish);
         [SerializeField] private float _missionCardDuration = 5f;
         private CanvasGroup _cardGroup;
         private RectTransform _cardRect;
@@ -153,7 +159,11 @@ namespace AirfixDogfighter.UI
 
         private void ShowMissionCard()
         {
-            if (_mission == null || !_mission.IsStoryMission) return;
+            // Yalnızca Hikaye modunda ve görev gerçekten başladıysa (hedef metni kurulduysa). HUD.Start, MissionManager.Start'tan
+            // önce çalışırsa aşama henüz varsayılan Görev 1'dir — Serbest Uçuş'ta bile kart çıkıyordu; o durumda kartı
+            // MissionStarted olayı gösterir.
+            if (_mission == null || GameSettings.Mode != GameMode.Story || _mission.IsFreeFlight || !_mission.IsStoryMission ||
+                string.IsNullOrEmpty(_mission.Goal)) return;
             _cardNumber.text = "GÖREV " + (_mission.MissionIndex + 1) + "/" + _mission.TotalMissions + "  •  " + UpperTr(_mission.MissionPlace);
             _cardTitle.text = UpperTr(_mission.MissionName);
             _cardGoal.text = "HEDEF: " + _mission.Goal;
