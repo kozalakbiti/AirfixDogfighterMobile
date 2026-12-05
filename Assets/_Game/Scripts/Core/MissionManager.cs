@@ -5,6 +5,7 @@ using AirfixDogfighter.Flight;
 using AirfixDogfighter.UI;
 using UnityEngine;
 using UnityEngine.SceneManagement;
+using Loc = AirfixDogfighter.UI.LocalizationManager;
 
 namespace AirfixDogfighter.Core
 {
@@ -141,8 +142,9 @@ namespace AirfixDogfighter.Core
         public bool IsStoryMission => CurrentStage < Stage.Victory;
         public int MissionIndex => (int)CurrentStage;
         public int TotalMissions => MissionCount;
-        public string MissionName => IsStoryMission ? MissionNames[MissionIndex] : string.Empty;
-        public string MissionPlace => IsStoryMission ? MissionPlaces[MissionIndex] : string.Empty;
+        /// <summary>Görev adı / yeri seçili dilde (sözlük araması, allocation yok).</summary>
+        public string MissionName => IsStoryMission ? Loc.T(MissionNames[MissionIndex]) : string.Empty;
+        public string MissionPlace => IsStoryMission ? Loc.T(MissionPlaces[MissionIndex]) : string.Empty;
         /// <summary>Aktif görevin aşaması (0'dan) ve aşama sayısı.</summary>
         public int Phase { get; private set; }
         public int PhaseCount => IsStoryMission ? PhaseGoals[MissionIndex].Length : 0;
@@ -158,7 +160,10 @@ namespace AirfixDogfighter.Core
         public string Goal { get; private set; } = string.Empty;
         /// <summary>HUD satırı: "AŞAMA 1/2  •  4 tankı imha et"; Zafer / Serbest Uçuş'ta boş.</summary>
         public string Objective { get; private set; } = string.Empty;
-        public string CounterLabel => IsStoryMission ? PhaseCounters[MissionIndex][Phase] : "Kalan düşman";
+        public string CounterLabel => Loc.T(IsStoryMission ? PhaseCounters[MissionIndex][Phase] : "Kalan düşman");
+
+        private bool _started;
+        private Action _onLanguageChanged;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ResetStatics()
@@ -186,6 +191,8 @@ namespace AirfixDogfighter.Core
             DoorSwitchTarget.Activated += OnSwitchActivated;
             DoorSwitchTarget.LockedHit += OnSwitchLocked;
             AirfixPickup.Collected += OnPickupCollected;
+            if (_onLanguageChanged == null) _onLanguageChanged = OnLanguageChanged;
+            Loc.OnLanguageChanged += _onLanguageChanged;
         }
 
         private void OnDisable()
@@ -193,6 +200,34 @@ namespace AirfixDogfighter.Core
             DoorSwitchTarget.Activated -= OnSwitchActivated;
             DoorSwitchTarget.LockedHit -= OnSwitchLocked;
             AirfixPickup.Collected -= OnPickupCollected;
+            Loc.OnLanguageChanged -= _onLanguageChanged;
+        }
+
+        /// <summary>Dil değişti (Duraklat → Ayarlar): başlık / hedef / aşama metinleri yeniden kurulur, HUD Changed ile tazelenir.</summary>
+        private void OnLanguageChanged()
+        {
+            if (!_started) return;
+            RebuildTexts();
+            Changed?.Invoke();
+        }
+
+        /// <summary>Title / Goal / Objective seçili dilde (aşama ya da dil değişince; her kare değil).</summary>
+        private void RebuildTexts()
+        {
+            if (IsFreeFlight)
+            {
+                Title = Loc.T(FreeFlightTitle);
+                return;
+            }
+            if (!IsStoryMission)
+            {
+                Title = Loc.T(VictoryTitle);
+                return;
+            }
+            int group = MissionIndex;
+            Title = Loc.F("GÖREV {0}/{1}: {2}", group + 1, MissionCount, MissionName);
+            Goal = Loc.F(PhaseGoals[group][Phase], StageTotal);
+            Objective = Loc.F("AŞAMA {0}/{1}  •  {2}", Phase + 1, PhaseCount, Goal);
         }
 
         private void OnDestroy()
@@ -234,6 +269,7 @@ namespace AirfixDogfighter.Core
             _switches = FindObjectsByType<DoorSwitchTarget>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
             AttachRunwayResupply();
 
+            _started = true;
             if (story) StartStory();
             else StartFreeFlight();
 
@@ -279,7 +315,7 @@ namespace AirfixDogfighter.Core
         {
             IsFreeFlight = true;
             CurrentStage = Stage.FreeFlight;
-            Title = FreeFlightTitle;
+            Title = Loc.T(FreeFlightTitle);
             Objective = string.Empty;
             for (int i = 0; i < _enemies.Length; i++)
             {
@@ -583,8 +619,7 @@ namespace AirfixDogfighter.Core
             }
 
             StageTotal = TotalForPhase();
-            Goal = string.Format(PhaseGoals[group][phase], StageTotal);
-            Objective = "AŞAMA " + (phase + 1) + "/" + PhaseCount + "  •  " + Goal;
+            RebuildTexts();   // Title + Goal + Objective seçili dilde
             if (announce) Notify(Objective);
         }
 
@@ -607,7 +642,7 @@ namespace AirfixDogfighter.Core
             {
                 Phase = 0;
                 StageTotal = 0;
-                Title = VictoryTitle;
+                Title = Loc.T(VictoryTitle);
                 Goal = string.Empty;
                 Objective = string.Empty;
                 _victoryTime = Time.unscaledTime;
@@ -615,7 +650,6 @@ namespace AirfixDogfighter.Core
                 return;
             }
 
-            Title = "GÖREV " + (MissionIndex + 1) + "/" + MissionCount + ": " + MissionNames[MissionIndex];
             ActivateMission(MissionIndex);
             EnterPhase(0, false);
             // Görev adı + hedef HUD görev kartında gösterilir; bildirim şeridinde "GÖREV n TAMAMLANDI" mesajı kalır

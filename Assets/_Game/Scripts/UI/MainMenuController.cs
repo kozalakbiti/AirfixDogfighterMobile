@@ -2,6 +2,7 @@ using AirfixDogfighter.Flight;
 using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
+using Loc = AirfixDogfighter.UI.LocalizationManager;
 
 namespace AirfixDogfighter.UI
 {
@@ -97,6 +98,8 @@ namespace AirfixDogfighter.UI
         private TMP_Text _schemeLabel, _volumeValue, _sensitivityValue;
         private Toggle _invertToggle, _gyroToggle;
         private Image[] _qualityButtons;
+        private Image[] _languageButtons;
+        private System.Action _onLanguageChanged;
 
         private void Awake()
         {
@@ -111,6 +114,42 @@ namespace AirfixDogfighter.UI
             }
             if (_modelPlaneSpin != null) _planeStartRotation = _modelPlaneSpin.localRotation;
             BuildUi();
+            LocalizeDeskLabels();
+            _onLanguageChanged = OnLanguageChanged;
+        }
+
+        private void OnEnable()
+        {
+            if (_onLanguageChanged != null) Loc.OnLanguageChanged += _onLanguageChanged;
+        }
+
+        private void OnDisable()
+        {
+            if (_onLanguageChanged != null) Loc.OnLanguageChanged -= _onLanguageChanged;
+        }
+
+        /// <summary>
+        /// Masadaki 3D not etiketleri (HİKAYE SEFERİ, SERBEST UÇUŞ, UÇAK &amp; BOYA, AYARLAR) sahnede Türkçe kayıtlı: çalışma
+        /// anında LocalizedText bağlanır (sahne dosyası değişmez). Awake'te bir kez.
+        /// </summary>
+        private static void LocalizeDeskLabels()
+        {
+            TextMeshPro[] labels = FindObjectsByType<TextMeshPro>(FindObjectsInactive.Include);
+            for (int i = 0; i < labels.Length; i++)
+            {
+                if (Loc.Has(labels[i].text)) LocalizedText.Bind(labels[i], labels[i].text);
+            }
+        }
+
+        /// <summary>Dil değişti: kodla kurulan (seçime bağlı) metinler yeniden yazılır; sabit etiketler LocalizedText ile güncellenir.</summary>
+        private void OnLanguageChanged()
+        {
+            RefreshCampaign();
+            RefreshScheme(GameSettings.PlanePaint);
+            RefreshStats(GameSettings.PlaneModel);
+            OnVolumeLabel(GameSettings.MasterVolume);
+            OnSensitivityLabel(GameSettings.JoystickSensitivity);
+            if (_languageButtons != null) UiFactory.SetChoice(_languageButtons, (int)GameSettings.Language);
         }
 
         private void Start()
@@ -166,6 +205,7 @@ namespace AirfixDogfighter.UI
                     _invertToggle.SetIsOnWithoutNotify(GameSettings.InvertY); // kayıtla senkron tik
                     _gyroToggle.SetIsOnWithoutNotify(GameSettings.GyroEnabled);
                     UiFactory.SetChoice(_qualityButtons, GameSettings.GraphicsQuality);
+                    UiFactory.SetChoice(_languageButtons, (int)GameSettings.Language);
                     _settingsPanel.SetActive(true);
                     break;
             }
@@ -275,7 +315,7 @@ namespace AirfixDogfighter.UI
             if (_statName == null) return;
             PlaneStats s = PlaneStats.ForModel(model);
             _statName.text = GameSettings.PlaneModelNames[Mathf.Clamp(model, 0, GameSettings.PlaneModelNames.Length - 1)];
-            _statNote.text = PlaneNotes[Mathf.Clamp(model, 0, PlaneNotes.Length - 1)];
+            _statNote.text = Loc.T(PlaneNotes[Mathf.Clamp(model, 0, PlaneNotes.Length - 1)]);
             int[] levels = { s.Speed, s.Control, s.Fuel, s.Armor };
             for (int row = 0; row < StatCount; row++)
             {
@@ -301,7 +341,7 @@ namespace AirfixDogfighter.UI
             }
             if (_schemeLabel != null)
             {
-                _schemeLabel.text = "Seçili: " + GameSettings.PlaneModelNames[model] + "  •  " + GameSettings.PaintSchemes[index].Name;
+                _schemeLabel.text = Loc.F("Seçili: {0}  •  {1}", GameSettings.PlaneModelNames[model], Loc.T(GameSettings.PaintSchemes[index].Name));
             }
         }
 
@@ -507,39 +547,38 @@ namespace AirfixDogfighter.UI
                 bool done = CampaignData.IsCompleted(i);
                 bool open = CampaignData.IsUnlocked(i);
                 _missionHighlights[i].enabled = i == _selectedMission;
+                _missionLabels[i].text = Loc.F("Görev {0}: {1}", i + 1, ShortName(i));
                 _missionLabels[i].color = open ? Ink : FadedInk;
                 _missionChecks[i].SetActive(done);
-                _missionStatus[i].text = done ? string.Empty : open ? "AÇIK" : "KİLİTLİ";
+                _missionStatus[i].text = done ? string.Empty : Loc.T(open ? "AÇIK" : "KİLİTLİ");
                 _missionStatus[i].color = open ? BlueInk : FadedInk;
                 _missionButtons[i].interactable = open;
             }
 
             int m = _selectedMission;
             bool unlocked = CampaignData.IsUnlocked(m);
-            _briefNumber.text = Typewriter + "GÖREV " + (m + 1) + "/" + CampaignData.MissionCount;
-            _briefTitle.text = Typewriter + CampaignData.MissionNames[m].ToUpper(Turkish);
-            _briefPlace.text = Typewriter + "Bölge: " + CampaignData.MissionPlaces[m] + "   Taraf: " + CampaignData.SideNames[side];
-            _briefStory.text = Typewriter + CampaignData.Briefings[m];
+            _briefNumber.text = Typewriter + Loc.F("GÖREV {0}/{1}", m + 1, CampaignData.MissionCount);
+            _briefTitle.text = Typewriter + Loc.Upper(Loc.T(CampaignData.MissionNames[m]));
+            _briefPlace.text = Typewriter + Loc.F("Bölge: {0}   Taraf: {1}", Loc.T(CampaignData.MissionPlaces[m]), Loc.T(CampaignData.SideNames[side]));
+            _briefStory.text = Typewriter + Loc.T(CampaignData.Briefings[m]);
             string[] goals = CampaignData.Objectives[m];
-            var sb = new System.Text.StringBuilder(Typewriter);   // yalnızca seçim değişince
+            var sb = new System.Text.StringBuilder(Typewriter);   // yalnızca seçim / dil değişince
             for (int i = 0; i < goals.Length; i++)
             {
                 if (i > 0) sb.Append('\n');
-                sb.Append(i + 1).Append(". ").Append(goals[i]);
+                sb.Append(i + 1).Append(". ").Append(Loc.T(goals[i]));
             }
             _briefGoals.text = sb.ToString();
-            _briefStatus.text = Typewriter + (CampaignData.IsCompleted(m) ? "DURUM: TAMAMLANDI - tekrar oynanabilir"
+            _briefStatus.text = Typewriter + Loc.T(CampaignData.IsCompleted(m) ? "DURUM: TAMAMLANDI - tekrar oynanabilir"
                 : unlocked ? "DURUM: HAZIR - BAŞLA'ya dokun" : "DURUM: KİLİTLİ");
             _startButton.interactable = unlocked;
             _startLabel.color = unlocked ? Ink : FadedInk;
         }
 
-        private static readonly System.Globalization.CultureInfo Turkish = System.Globalization.CultureInfo.GetCultureInfo("tr-TR");
-
-        /// <summary>Defter satırı için kısa ad ("Büyük Final: Göklerin Hakimi" → "Göklerin Hakimi").</summary>
+        /// <summary>Defter satırı için kısa ad ("Büyük Final: Göklerin Hakimi" → "Göklerin Hakimi"), seçili dilde.</summary>
         private static string ShortName(int mission)
         {
-            string n = CampaignData.MissionNames[mission];
+            string n = Loc.T(CampaignData.MissionNames[mission]);
             int colon = n.IndexOf(':');
             return colon >= 0 ? n.Substring(colon + 1).Trim() : n;
         }
@@ -561,6 +600,12 @@ namespace AirfixDogfighter.UI
         {
             TMP_Text t = UiFactory.MakeText(parent, name, value, size, color, align, anchor, pos, rect, bold);
             t.textWrappingMode = align == TextAnchor.UpperLeft ? TextWrappingModes.Normal : TextWrappingModes.NoWrap;
+            // Daktilo başlıkları ("<mspace>TARAF SEÇİMİ"): önek korunur, başlık seçili dilde
+            if (value != null && value.StartsWith(Typewriter, System.StringComparison.Ordinal))
+            {
+                string key = value.Substring(Typewriter.Length);
+                if (Loc.Has(key)) LocalizedText.Bind(t, key, Typewriter);
+            }
             return t;
         }
 
@@ -645,6 +690,7 @@ namespace AirfixDogfighter.UI
                 float textW = inner - swatchArea - textPad * 2f;   // 358
                 TMP_Text name = UiFactory.MakeText(bt, "Name", (i + 1) + ". " + s.Name, 30, UiFactory.Cream, TextAnchor.MiddleLeft,
                     new Vector2(0f, 0.5f), new Vector2(swatchArea + textPad + textW * 0.5f, 0f), new Vector2(textW, 90f));
+                LocalizedText.Bind(name, s.Name, (i + 1) + ". ");   // desen adı seçili dilde, numara sabit
                 name.enableAutoSizing = true;   // uzun adlar tek satıra sığsın, soldan kesilmesin
                 name.fontSizeMin = 22f;
                 name.fontSizeMax = 30f;
@@ -727,28 +773,31 @@ namespace AirfixDogfighter.UI
             Transform p = panel.transform;
             var top = new Vector2(0.5f, 1f);
 
-            UiFactory.MakeText(p, "Title", "AYARLAR", 54, UiFactory.Gold, TextAnchor.MiddleCenter, top, new Vector2(0f, -60f), new Vector2(800f, 80f));
+            UiFactory.MakeText(p, "Title", "AYARLAR", 54, UiFactory.Gold, TextAnchor.MiddleCenter, top, new Vector2(0f, -48f), new Vector2(800f, 80f));
 
             // Ses seviyesi: başlık sol üstte, değer (%100) kaydırıcının sağ üstünde — tutamak yazıya binmez
-            Slider volume = UiFactory.MakeSlider(p, "VolumeSlider", top, new Vector2(0f, -215f), new Vector2(700f, 56f), 0f, 1f, GameSettings.MasterVolume,
+            Slider volume = UiFactory.MakeSlider(p, "VolumeSlider", top, new Vector2(0f, -190f), new Vector2(700f, 56f), 0f, 1f, GameSettings.MasterVolume,
                 UiFactory.SliderTrack, UiFactory.SliderFill, UiFactory.Cream, OnVolumeChanged);
             _volumeValue = UiFactory.MakeSliderCaption(volume, "Ses Seviyesi", 32, UiFactory.Cream, UiFactory.Gold);
 
             // Kontroller: joystick hassasiyeti + Y ekseni
-            Slider sens = UiFactory.MakeSlider(p, "SensSlider", top, new Vector2(0f, -360f), new Vector2(700f, 56f), GameSettings.MinSensitivity, GameSettings.MaxSensitivity,
+            Slider sens = UiFactory.MakeSlider(p, "SensSlider", top, new Vector2(0f, -320f), new Vector2(700f, 56f), GameSettings.MinSensitivity, GameSettings.MaxSensitivity,
                 GameSettings.JoystickSensitivity, UiFactory.SliderTrack, UiFactory.SliderFill, UiFactory.Cream, OnSensitivityChanged);
             _sensitivityValue = UiFactory.MakeSliderCaption(sens, "Joystick Hassasiyeti", 32, UiFactory.Cream, UiFactory.Gold);
 
-            _invertToggle = UiFactory.MakeLabeledToggle(p, "InvertY", top, new Vector2(-320f, -455f), 56f, GameSettings.InvertY, UiFactory.ButtonDark, UiFactory.Gold,
+            _invertToggle = UiFactory.MakeLabeledToggle(p, "InvertY", top, new Vector2(-320f, -400f), 56f, GameSettings.InvertY, UiFactory.ButtonDark, UiFactory.Gold,
                 "Yukarı/Aşağı Ters (uçak kumandası gibi)", 32, UiFactory.Cream, 650f, OnInvertChanged);
 
-            _gyroToggle = UiFactory.MakeLabeledToggle(p, "Gyro", top, new Vector2(-320f, -540f), 56f, GameSettings.GyroEnabled, UiFactory.ButtonDark, UiFactory.Gold,
+            _gyroToggle = UiFactory.MakeLabeledToggle(p, "Gyro", top, new Vector2(-320f, -472f), 56f, GameSettings.GyroEnabled, UiFactory.ButtonDark, UiFactory.Gold,
                 "Jiroskop Kontrolü (Telefon Eğimi)", 32, UiFactory.Cream, 650f, OnGyroChanged);
 
             // Grafik Kalitesi: [Düşük] [Orta] [Yüksek] — anında uygulanır (aynı Airfix_GraphicsQuality anahtarı, Duraklat → Ayarlar ile ortak)
             _qualityButtons = UiFactory.MakeChoiceGroup(p, "GraphicsQuality", "Grafik Kalitesi", GameSettings.GraphicsQualityNames, top,
-                new Vector2(0f, -665f), 700f, 72f, 30, 32, OnQualitySelected);
+                new Vector2(0f, -588f), 700f, 72f, 30, 32, OnQualitySelected);
             UiFactory.SetChoice(_qualityButtons, GameSettings.GraphicsQuality);
+
+            // Dil / Language: [Türkçe] [English] — menü, görev defteri ve masa etiketleri anında değişir
+            _languageButtons = UiFactory.MakeLanguageChoice(p, top, new Vector2(0f, -708f), 700f, 64f, 30, 32);
 
             UiFactory.MakeButton(p, "Close", "Kaydet ve Kapat", new Vector2(0.5f, 0f), new Vector2(0f, 70f), new Vector2(400f, 88f),
                 UiFactory.ButtonDark, UiFactory.Cream, 34, Back);
@@ -790,8 +839,9 @@ namespace AirfixDogfighter.UI
             GameSettings.Save(); // anında kalıcı
         }
 
-        private void OnVolumeLabel(float v) => _volumeValue.text = "%" + Mathf.RoundToInt(v * 100f);
+        // TR "%100" / "1,0x", EN "100%" / "1.0x"
+        private void OnVolumeLabel(float v) => _volumeValue.text = Loc.F("%{0}", Mathf.RoundToInt(v * 100f));
 
-        private void OnSensitivityLabel(float v) => _sensitivityValue.text = v.ToString("0.0") + "x";
+        private void OnSensitivityLabel(float v) => _sensitivityValue.text = Loc.Number(v, "0.0") + "x";
     }
 }

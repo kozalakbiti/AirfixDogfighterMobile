@@ -1625,6 +1625,7 @@ namespace AirfixDogfighter.AI
         private static Camera _hudCamera;
         private static int _shownScore = -1;
         private static int _shownKills = -1;
+        private static int _shownLanguage = -1;
 
         private const float ArrowSize = 28f;
         private const float ArrowMargin = 40f;
@@ -1642,6 +1643,7 @@ namespace AirfixDogfighter.AI
             _hudCamera = null;
             _shownScore = -1;
             _shownKills = -1;
+            _shownLanguage = -1;
         }
 
         private static void UpdateHud()
@@ -1649,11 +1651,14 @@ namespace AirfixDogfighter.AI
             if (_hudCanvas == null) BuildHud();
             if (_hudCamera == null) _hudCamera = Camera.main;
 
-            if (DogfightScore.Score != _shownScore || DogfightScore.Kills != _shownKills)
+            int language = AirfixDogfighter.UI.LocalizationManager.Version;
+            if (DogfightScore.Score != _shownScore || DogfightScore.Kills != _shownKills || language != _shownLanguage)
             {
                 _shownScore = DogfightScore.Score;
                 _shownKills = DogfightScore.Kills;
-                _scoreText.text = "SKOR " + _shownScore + "     DÜŞÜRÜLEN " + _shownKills; // yalnızca değişince
+                _shownLanguage = language;
+                // yalnızca skor / dil değişince
+                _scoreText.text = AirfixDogfighter.UI.LocalizationManager.F("SKOR {0}     DÜŞÜRÜLEN {1}", _shownScore, _shownKills);
             }
 
             while (HudArrows.Count < Enemies.Count) HudArrows.Add(CreateArrow());

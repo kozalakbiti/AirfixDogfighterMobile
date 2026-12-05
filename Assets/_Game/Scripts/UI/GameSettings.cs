@@ -159,6 +159,18 @@ namespace AirfixDogfighter.UI
 
         private const string GraphicsQualityKey = "Airfix_GraphicsQuality";
 
+        // ---------------------------------------------------------------- Dil
+
+        /// <summary>
+        /// Oyun dili (PlayerPrefs "Airfix_Language"). İlk açılışta cihaz dili Türkçe ise TR, değilse EN. Atanınca
+        /// LocalizationManager.OnLanguageChanged tetiklenir; sahne yeniden yüklenmeden tüm yazılar güncellenir.
+        /// </summary>
+        public static Language Language
+        {
+            get => LocalizationManager.Current;
+            set => LocalizationManager.Current = value;
+        }
+
         /// <summary>Ayarlar'daki buton grubu etiketleri (0 = Düşük, 1 = Orta, 2 = Yüksek).</summary>
         public static readonly string[] GraphicsQualityNames = { "Düşük", "Orta", "Yüksek" };
 

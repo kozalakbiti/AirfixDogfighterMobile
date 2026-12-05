@@ -111,8 +111,29 @@ namespace AirfixDogfighter.UI
             t.textWrappingMode = TextWrappingModes.Normal;
             t.overflowMode = TextOverflowModes.Overflow;
             t.raycastTarget = false;
+            // Sözlükte karşılığı olan sabit etiket: seçili dilde yazılır ve dil değişince kendiliğinden güncellenir
+            if (LocalizationManager.Has(value)) LocalizedText.Bind(t, value);
             return t;
         }
+
+        /// <summary>
+        /// "Dil / Language: [Türkçe] [English]" seçici (koyu cam seçenek grubu). Seçim LocalizationManager.Current'a yazılır
+        /// (PlayerPrefs "Airfix_Language") ve OnLanguageChanged ile tüm aktif yazılar anında güncellenir.
+        /// </summary>
+        public static Image[] MakeLanguageChoice(Transform parent, Vector2 anchor, Vector2 position, float width, float height, int fontSize, int captionSize)
+        {
+            Image[] buttons = null;
+            buttons = MakeChoiceGroup(parent, "Language", "Dil / Language", LanguageNames, anchor, position, width, height, fontSize, captionSize,
+                index =>
+                {
+                    GameSettings.Language = index == 1 ? Language.English : Language.Turkish;
+                    SetChoice(buttons, index);
+                });
+            SetChoice(buttons, (int)GameSettings.Language);
+            return buttons;
+        }
+
+        private static readonly string[] LanguageNames = { "Türkçe", "English" };
 
         private static bool _warnedFont;
 

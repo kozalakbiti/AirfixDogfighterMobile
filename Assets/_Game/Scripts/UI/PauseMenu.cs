@@ -21,6 +21,7 @@ namespace AirfixDogfighter.UI
         private TMP_Text _volumeValue, _sensitivityValue;
         private Toggle _invertToggle, _gyroToggle;
         private Image[] _qualityButtons;
+        private Image[] _languageButtons;
         private float _previousTimeScale = 1f;
 
         public bool IsPaused { get; private set; }
@@ -150,23 +151,26 @@ namespace AirfixDogfighter.UI
                 UiFactory.SliderTrack, UiFactory.SliderFill, UiFactory.Cream, OnVolumeChanged);
             _volumeValue = UiFactory.MakeSliderCaption(_volumeSlider, "Ses Seviyesi", 32, UiFactory.Cream, UiFactory.Gold);
 
-            _sensitivitySlider = UiFactory.MakeSlider(s, "SensSlider", top, new Vector2(0f, -375f), sliderSize,
+            _sensitivitySlider = UiFactory.MakeSlider(s, "SensSlider", top, new Vector2(0f, -350f), sliderSize,
                 GameSettings.MinSensitivity, GameSettings.MaxSensitivity, GameSettings.JoystickSensitivity,
                 UiFactory.SliderTrack, UiFactory.SliderFill, UiFactory.Cream, OnSensitivityChanged);
             _sensitivityValue = UiFactory.MakeSliderCaption(_sensitivitySlider, "Kontrol Hassasiyeti", 32, UiFactory.Cream, UiFactory.Gold);
 
-            _invertToggle = UiFactory.MakeLabeledToggle(s, "InvertY", top, new Vector2(-240f, -460f), 56f, GameSettings.InvertY,
+            _invertToggle = UiFactory.MakeLabeledToggle(s, "InvertY", top, new Vector2(-240f, -430f), 56f, GameSettings.InvertY,
                 UiFactory.ButtonDark, UiFactory.Gold, "Yukarı/Aşağı Ters", 32, UiFactory.Cream, 420f, OnInvertChanged);
 
-            _gyroToggle = UiFactory.MakeLabeledToggle(s, "Gyro", top, new Vector2(-240f, -545f), 56f, GameSettings.GyroEnabled,
+            _gyroToggle = UiFactory.MakeLabeledToggle(s, "Gyro", top, new Vector2(-240f, -505f), 56f, GameSettings.GyroEnabled,
                 UiFactory.ButtonDark, UiFactory.Gold, "Jiroskop Kontrolü (Telefon Eğimi)", 28, UiFactory.Cream, 480f, OnGyroChanged);
 
             // Grafik Kalitesi: [Düşük] [Orta] [Yüksek] — oyun duraklıyken de anında uygulanır
             _qualityButtons = UiFactory.MakeChoiceGroup(s, "GraphicsQuality", "Grafik Kalitesi", GameSettings.GraphicsQualityNames, top,
-                new Vector2(0f, -655f), 540f, 70f, 30, 30, OnQualitySelected);
+                new Vector2(0f, -612f), 540f, 60f, 30, 30, OnQualitySelected);
             UiFactory.SetChoice(_qualityButtons, GameSettings.GraphicsQuality);
 
-            Button back = UiFactory.MakeButton(s, "Back", "< Geri", top, new Vector2(0f, -775f), buttonSize, UiFactory.ButtonDark, UiFactory.Cream, 38, CloseSettings);
+            // Dil / Language: [Türkçe] [English] — tüm HUD ve bildirimler oyun duraklıyken anında değişir
+            _languageButtons = UiFactory.MakeLanguageChoice(s, top, new Vector2(0f, -722f), 540f, 60f, 30, 30);
+
+            Button back = UiFactory.MakeButton(s, "Back", "< Geri", top, new Vector2(0f, -815f), buttonSize, UiFactory.ButtonDark, UiFactory.Cream, 38, CloseSettings);
             TMP_Text backLabel = back.GetComponentInChildren<TMP_Text>();
             if (backLabel != null) backLabel.richText = false;   // "<" zengin metin etiketi sayılmasın
 
@@ -184,6 +188,7 @@ namespace AirfixDogfighter.UI
             _invertToggle.SetIsOnWithoutNotify(GameSettings.InvertY);
             _gyroToggle.SetIsOnWithoutNotify(GameSettings.GyroEnabled);
             UiFactory.SetChoice(_qualityButtons, GameSettings.GraphicsQuality);
+            UiFactory.SetChoice(_languageButtons, (int)GameSettings.Language);
             SetVolumeLabel(volume);
             SetSensitivityLabel(sens);
             ShowSettings(true);
@@ -233,8 +238,30 @@ namespace AirfixDogfighter.UI
             GameSettings.Save();
         }
 
-        private void SetVolumeLabel(float v) => _volumeValue.text = "%" + Mathf.RoundToInt(v * 100f);
+        // TR "%100" / "1,0x", EN "100%" / "1.0x"
+        private void SetVolumeLabel(float v) => _volumeValue.text = LocalizationManager.F("%{0}", Mathf.RoundToInt(v * 100f));
 
-        private void SetSensitivityLabel(float v) => _sensitivityValue.text = v.ToString("0.0") + "x";
+        private void SetSensitivityLabel(float v) => _sensitivityValue.text = LocalizationManager.Number(v, "0.0") + "x";
+
+        /// <summary>Dil Ayarlar açıkken değişti: değer etiketleri yeni biçimle yazılır (sabit etiketler LocalizedText ile).</summary>
+        private void OnLanguageChanged()
+        {
+            SetVolumeLabel(_volumeSlider.value);
+            SetSensitivityLabel(_sensitivitySlider.value);
+            UiFactory.SetChoice(_languageButtons, (int)GameSettings.Language);
+        }
+
+        private void OnEnable()
+        {
+            if (_onLanguageChanged == null) _onLanguageChanged = OnLanguageChanged;
+            LocalizationManager.OnLanguageChanged += _onLanguageChanged;
+        }
+
+        private void OnDisable()
+        {
+            LocalizationManager.OnLanguageChanged -= _onLanguageChanged;
+        }
+
+        private System.Action _onLanguageChanged;
     }
 }

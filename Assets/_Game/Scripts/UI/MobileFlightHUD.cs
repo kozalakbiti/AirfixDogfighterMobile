@@ -183,7 +183,6 @@ namespace AirfixDogfighter.UI
         private static readonly string[] Pad2Cache = new string[100];
         private static readonly string[] Pad3Cache = new string[1000];
         private static readonly string[] Pad4Cache = new string[10000];
-        private static readonly string[] TechLevelLabels = { "SV 1/5", "SV 2/5", "SV 3/5", "SV 4/5", "SV 5/5" };
 
         // ---- Mini radar
         private const int RadarEnemyBlips = 16;
@@ -276,6 +275,7 @@ namespace AirfixDogfighter.UI
             if (_aircraft != null) _aircraft.Respawned += _onRespawned;
             TechLevelManager.Changed += _onTechChanged;
             TechLevelManager.LevelUp += OnTechLevelUp;
+            LocalizationManager.OnLanguageChanged += _onTechChanged;   // "SV 1/5" ↔ "LV 1/5", "MAKS" ↔ "MAX"
             _techDirty = true;
         }
 
@@ -286,6 +286,7 @@ namespace AirfixDogfighter.UI
         {
             TechLevelManager.Changed -= _onTechChanged;
             TechLevelManager.LevelUp -= OnTechLevelUp;
+            LocalizationManager.OnLanguageChanged -= _onTechChanged;
             GameSettings.ControlsChanged -= _onControlsChanged;
             GameSettings.GyroCalibrationRequested -= _onGyroCalibrate;
             if (_aircraft != null) _aircraft.Respawned -= _onRespawned;
@@ -715,10 +716,10 @@ namespace AirfixDogfighter.UI
             _techDirty = false;
             if (_techLevelText == null) return;
             int level = Mathf.Clamp(TechLevelManager.Level, 1, TechLevelManager.MaxLevel);
-            _techLevelText.text = TechLevelLabels[level - 1];
-            // Olay güdümlü (her kare değil): küçük birleştirme kabul edilebilir
+            // Olay güdümlü (seviye / yıldız / dil değişince; her kare değil): küçük birleştirme kabul edilebilir
+            _techLevelText.text = LocalizationManager.F("SV {0}/{1}", level, TechLevelManager.MaxLevel);
             _techStarsText.text = TechLevelManager.IsMax
-                ? "MAKS"
+                ? LocalizationManager.T("MAKS")
                 : Padded(TechLevelManager.Stars, 2) + "/" + Padded(TechLevelManager.StarsRequired, 2);
         }
 
@@ -1244,7 +1245,7 @@ namespace AirfixDogfighter.UI
             CreateImage("StarShadow", dial, center, starPos + new Vector2(1.5f, -2.5f), new Vector2(40f, 40f), _starSprite, new Color(0f, 0f, 0f, 0.65f));
             CreateImage("Star", dial, center, starPos, new Vector2(40f, 40f), _starSprite, _cockpitGold);
             CreateImage("StarCore", dial, center, starPos + new Vector2(-2f, 2f), new Vector2(19f, 19f), _starSprite, new Color(1f, 0.94f, 0.7f, 0.55f));
-            _techLevelText = CreateText("Level", dial, center, new Vector2(0f, -faceR * 0.55f), new Vector2(60f, 16f), TechLevelLabels[0], 13, TextAnchor.MiddleCenter, NeedleCream);
+            _techLevelText = CreateText("Level", dial, center, new Vector2(0f, -faceR * 0.55f), new Vector2(60f, 16f), string.Empty, 13, TextAnchor.MiddleCenter, NeedleCream);
             var shadow = _techLevelText.gameObject.AddComponent<Shadow>();
             shadow.effectColor = new Color(0f, 0f, 0f, 0.85f);
             shadow.effectDistance = new Vector2(1f, -1f);
@@ -1657,6 +1658,8 @@ namespace AirfixDogfighter.UI
             text.raycastTarget = false;
             text.horizontalOverflow = HorizontalWrapMode.Overflow;
             text.verticalOverflow = VerticalWrapMode.Overflow;
+            // Sabit kokpit etiketleri (ZIRH, ATEŞ, RADAR, YAKIT BİTTİ…) seçili dilde; dil değişince kendiliğinden güncellenir
+            if (LocalizationManager.Has(content)) LocalizedText.Bind(text, content);
             return text;
         }
 

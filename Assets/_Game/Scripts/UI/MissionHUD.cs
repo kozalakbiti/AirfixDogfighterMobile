@@ -2,6 +2,7 @@ using AirfixDogfighter.Combat;
 using AirfixDogfighter.Core;
 using UnityEngine;
 using UnityEngine.UI;
+using Loc = AirfixDogfighter.UI.LocalizationManager;
 
 namespace AirfixDogfighter.UI
 {
@@ -38,15 +39,11 @@ namespace AirfixDogfighter.UI
         private Image _resupplyFill;
         private GameObject _resupplyBar;
 
-        // Görev kartı (büyük harf: Türkçe kültür, "i" → "İ")
-        private static readonly System.Globalization.CultureInfo Turkish = new System.Globalization.CultureInfo("tr-TR");
-
-        /// <summary>
-        /// Türkçe büyük harf (i → İ, ı → I): "Avcı Okulu" → "AVCI OKULU". Bazı mobil çalışma zamanlarında kültür verisi
-        /// eksik olabilir; o durumda da doğru sonuç için i/ı önce elle çevrilir. Yalnızca görev kartı açılırken çağrılır.
-        /// </summary>
-        private static string UpperTr(string s) => s.Replace('i', 'İ').Replace('ı', 'I').ToUpper(Turkish);
+        // Görev kartı büyük harfi dile uygun: Türkçe'de "Avcı Okulu" → "AVCI OKULU" (LocalizationManager.Upper, tr-TR)
         [SerializeField] private float _missionCardDuration = 5f;
+        private string _toastKey;
+        private bool _cardLanguageStale;
+        private System.Action _onLanguageChanged;
         private CanvasGroup _cardGroup;
         private RectTransform _cardRect;
         private Text _cardNumber;
@@ -82,11 +79,6 @@ namespace AirfixDogfighter.UI
         [SerializeField] private Color _techColor = new Color(0.45f, 0.85f, 1f);
         [SerializeField] private float _levelUpDuration = 3.2f;
 
-        private static readonly string[] LevelTitles =
-        {
-            "TEKNOLOJİ SEVİYESİ: 1/5", "TEKNOLOJİ SEVİYESİ: 2/5", "TEKNOLOJİ SEVİYESİ: 3/5",
-            "TEKNOLOJİ SEVİYESİ: 4/5", "TEKNOLOJİ SEVİYESİ: 5/5"
-        };
         private static readonly string[] LevelUpDetails =
         {
             "", "SEVİYE 2 — Tüfek hasarı ve atış hızı arttı", "SEVİYE 3 — Çift namlu ateşi!",
@@ -130,11 +122,28 @@ namespace AirfixDogfighter.UI
             _onLevelUp = ShowLevelUp;
             _onWantedChanged = RefreshWanted;
             _onResupply = OnResupplyChanged;
+            _onLanguageChanged = OnLanguageChanged;
             Build();
+        }
+
+        /// <summary>
+        /// Dil değişti: panel (Changed ile MissionManager tetikler; burada da tazelenir), teknoloji paneli, görünür kart /
+        /// ikmal bandı / bildirim ve zafer istatistikleri yeniden yazılır. Sabit etiketler LocalizedText ile güncellenir.
+        /// </summary>
+        private void OnLanguageChanged()
+        {
+            Refresh();
+            RefreshTech();
+            if (_victoryPanel.activeSelf) WriteVictoryStats();
+            if (_cardTimer > 0f) WriteMissionCard();
+            _cardLanguageStale = true;   // olay sırası: MissionManager sonra güncellerse Refresh kartı yeniden yazar
+            if (_resupplyBand.activeSelf) OnResupplyChanged(_resupply);
+            if (_toastKey != null) _toastText.text = Loc.T(_toastKey);
         }
 
         private void OnEnable()
         {
+            Loc.OnLanguageChanged += _onLanguageChanged;
             MissionManager.Notification += ShowNotification;
             if (_mission != null) _mission.Changed += Refresh;
             if (_mission != null) _mission.MissionStarted += ShowMissionCard;
@@ -146,6 +155,7 @@ namespace AirfixDogfighter.UI
 
         private void OnDisable()
         {
+            Loc.OnLanguageChanged -= _onLanguageChanged;
             MissionManager.Notification -= ShowNotification;
             if (_mission != null) _mission.Changed -= Refresh;
             if (_mission != null) _mission.MissionStarted -= ShowMissionCard;
@@ -164,12 +174,19 @@ namespace AirfixDogfighter.UI
             // MissionStarted olayı gösterir.
             if (_mission == null || GameSettings.Mode != GameMode.Story || _mission.IsFreeFlight || !_mission.IsStoryMission ||
                 string.IsNullOrEmpty(_mission.Goal)) return;
-            _cardNumber.text = "GÖREV " + (_mission.MissionIndex + 1) + "/" + _mission.TotalMissions + "  •  " + UpperTr(_mission.MissionPlace);
-            _cardTitle.text = UpperTr(_mission.MissionName);
-            _cardGoal.text = "HEDEF: " + _mission.Goal;
+            WriteMissionCard();
             _cardTimer = _missionCardDuration;
             if (_levelUpTimer > 0f) _levelUpRect.anchoredPosition = new Vector2(0f, -45f);   // aynı anda seviye bandı varsa kartın altına
             _cardGroup.alpha = 0f;
+        }
+
+        /// <summary>Kart metinleri seçili dilde: "GÖREV 1/8 • ÇALIŞMA ODASI" / "AVCI OKULU" / "HEDEF: …" (kart açılınca ya da dil değişince).</summary>
+        private void WriteMissionCard()
+        {
+            if (_mission == null || !_mission.IsStoryMission) return;
+            _cardNumber.text = Loc.F("GÖREV {0}/{1}  •  {2}", _mission.MissionIndex + 1, _mission.TotalMissions, Loc.Upper(_mission.MissionPlace));
+            _cardTitle.text = Loc.Upper(_mission.MissionName);
+            _cardGoal.text = Loc.F("HEDEF: {0}", _mission.Goal);
         }
 
         /// <summary>Kart: hızla belirir, hafifçe oturur, süre sonunda yumuşakça söner (yalnızca görünürken çalışır).</summary>
@@ -224,11 +241,11 @@ namespace AirfixDogfighter.UI
             _resupplyPercent.gameObject.SetActive(servicing);
             if (landing)
             {
-                _resupplyText.text = AirfixDogfighter.Flight.RunwayResupply.LandingMessage;
+                _resupplyText.text = Loc.T(AirfixDogfighter.Flight.RunwayResupply.LandingMessage);
                 _resupplyText.color = Color.white;
                 return;
             }
-            _resupplyText.text = resupply.IsComplete ? AirfixDogfighter.Flight.RunwayResupply.DoneMessage : AirfixDogfighter.Flight.RunwayResupply.ServiceMessage;
+            _resupplyText.text = Loc.T(resupply.IsComplete ? AirfixDogfighter.Flight.RunwayResupply.DoneMessage : AirfixDogfighter.Flight.RunwayResupply.ServiceMessage);
             _resupplyText.color = resupply.IsComplete ? _accentColor : ResupplyColor;
             _shownPercent = -1;
             UpdateResupply();
@@ -242,7 +259,7 @@ namespace AirfixDogfighter.UI
             int percent = Mathf.RoundToInt(progress * 100f);
             if (percent == _shownPercent) return;
             _shownPercent = percent;
-            _resupplyPercent.text = "%" + percent;
+            _resupplyPercent.text = Loc.F("%{0}", percent);   // TR "%40", EN "40%" (yalnızca yüzde değişince)
         }
 
         /// <summary>Ekran ortasının altında: koyu cam bant, yeşil ikmal metni, dolum çubuğu ve yüzde.</summary>
@@ -457,10 +474,10 @@ namespace AirfixDogfighter.UI
         private void RefreshTech()
         {
             int level = TechLevelManager.Level;
-            _techTitle.text = LevelTitles[Mathf.Clamp(level, 1, TechLevelManager.MaxLevel) - 1];
+            _techTitle.text = Loc.F("TEKNOLOJİ SEVİYESİ: {0}/{1}", Mathf.Clamp(level, 1, TechLevelManager.MaxLevel), TechLevelManager.MaxLevel);
             _techStars.text = TechLevelManager.IsMax
-                ? "MAKSİMUM"
-                : TechLevelManager.Stars + " / " + TechLevelManager.StarsRequired + " Yıldız";
+                ? Loc.T("MAKSİMUM")
+                : Loc.F("{0} / {1} Yıldız", TechLevelManager.Stars, TechLevelManager.StarsRequired);
             _techFill.rectTransform.anchorMax = new Vector2(TechLevelManager.Progress01, 1f);
             for (int i = 0; i < _techPips.Length; i++)
             {
@@ -470,7 +487,7 @@ namespace AirfixDogfighter.UI
 
         private void ShowLevelUp(int level)
         {
-            _levelUpDetail.text = LevelUpDetails[Mathf.Clamp(level, 1, TechLevelManager.MaxLevel) - 1];
+            _levelUpDetail.text = Loc.T(LevelUpDetails[Mathf.Clamp(level, 1, TechLevelManager.MaxLevel) - 1]);
             _levelUpTimer = _levelUpDuration;
             // Görev kartı görünürken bant kartın altına iner (üst üste binmesin)
             _levelUpRect.anchoredPosition = new Vector2(0f, _cardTimer > 0f ? -45f : 90f);
@@ -482,33 +499,46 @@ namespace AirfixDogfighter.UI
             if (_mission == null) return;
 
             bool victory = _mission.CurrentStage == MissionManager.Stage.Victory;
-            if (victory && !_victoryPanel.activeSelf)
-            {
-                // Zafer istatistikleri yalnızca ekran açılırken bir kez yazılır
-                _victoryScoreText.text = "TOPLAM SKOR: " + AirfixDogfighter.AI.DogfightScore.Score;
-                _victoryKillsText.text = "YOK EDİLEN HEDEF: " + _mission.Kills;
-            }
+            // Zafer istatistikleri yalnızca ekran açılırken (ya da dil değişince) yazılır
+            if (victory && !_victoryPanel.activeSelf) WriteVictoryStats();
             _victoryPanel.SetActive(victory);
             _titleText.text = _mission.Title;
-            _objectiveText.text = _mission.IsFreeFlight ? FreeFlightHint : _mission.Objective;
+            _objectiveText.text = _mission.IsFreeFlight ? Loc.T(FreeFlightHint) : _mission.Objective;
+            // Dil değişimi: MissionManager hedef metnini yeniden kurup Changed'i tetikledikten sonra kart da güncellenir
+            if (_cardLanguageStale)
+            {
+                _cardLanguageStale = false;
+                if (_cardTimer > 0f) WriteMissionCard();
+            }
 
             if (_mission.IsFreeFlight)
             {
                 // Serbest Uçuş: görev sayacı yok, yalnızca düşürülen düşman (olay güdümlü, her kare değil)
-                _counterText.text = "Zamansız keşif  •  Düşürülen düşman: " + _mission.Kills;
+                _counterText.text = Loc.F("Zamansız keşif  •  Düşürülen düşman: {0}", _mission.Kills);
                 _progressFill.rectTransform.anchorMax = new Vector2(0f, 1f);
                 return;
             }
 
             int remaining = Mathf.Max(0, _mission.Remaining);
             int total = Mathf.Max(remaining, _mission.StageTotal);
-            _counterText.text = victory ? "Tüm hedefler yok edildi" : _mission.CounterLabel + ": " + remaining + " / " + total;
+            _counterText.text = victory ? Loc.T("Tüm hedefler yok edildi") : Loc.F("{0}: {1} / {2}", _mission.CounterLabel, remaining, total);
             _progressFill.rectTransform.anchorMax = new Vector2(total > 0 ? 1f - (float)remaining / total : 1f, 1f);
         }
 
+        private void WriteVictoryStats()
+        {
+            _victoryScoreText.text = Loc.F("TOPLAM SKOR: {0}", AirfixDogfighter.AI.DogfightScore.Score);
+            _victoryKillsText.text = Loc.F("YOK EDİLEN HEDEF: {0}", _mission.Kills);
+        }
+
+        /// <summary>
+        /// Bildirimler Türkçe kaynak metin olarak gelir (kapı, ödül, aranma, görev geçişi): şeritte seçili dile çevrilir.
+        /// Kaynak saklanır; şerit görünürken dil değişirse yeniden çevrilir.
+        /// </summary>
         private void ShowNotification(string message)
         {
-            _toastText.text = message;
+            _toastKey = message;
+            _toastText.text = Loc.T(message);
             _toastTimer = _notificationDuration;
             LayoutToast();
         }
@@ -632,13 +662,13 @@ namespace AirfixDogfighter.UI
             CreateImage("BorderBottom", card, new Vector2(0.5f, 0f), new Vector2(0f, 4f), new Vector2(1500f, 8f), _accentColor);
 
             Text title = CreateText("VictoryTitle", card, center, new Vector2(0f, 205f), new Vector2(1460f, 110f), 66, TextAnchor.MiddleCenter, _accentColor);
-            title.text = "TEBRİKLER!\nTÜM HİKAYE GÖREVLERİ TAMAMLANDI!";
+            LocalizedText.Bind(title, "TEBRİKLER!\nTÜM HİKAYE GÖREVLERİ TAMAMLANDI!");
             title.lineSpacing = 0.95f;
             var titleShadow = title.gameObject.AddComponent<Shadow>();
             titleShadow.effectColor = new Color(0f, 0f, 0f, 0.85f);
             titleShadow.effectDistance = new Vector2(3f, -3f);
-            CreateText("VictorySubtitle", card, center, new Vector2(0f, 90f), new Vector2(1400f, 40f), 28, TextAnchor.MiddleCenter, new Color(1f, 1f, 1f, 0.7f)).text =
-                "8 görev • Çalışma Odası • Alt Kat Salon • Kara Üssü • Banyo • Amerikan Mutfak • Hava Üssü — konak ele geçirildi";
+            LocalizedText.Bind(CreateText("VictorySubtitle", card, center, new Vector2(0f, 90f), new Vector2(1400f, 40f), 28, TextAnchor.MiddleCenter, new Color(1f, 1f, 1f, 0.7f)),
+                "8 görev • Çalışma Odası • Alt Kat Salon • Kara Üssü • Banyo • Amerikan Mutfak • Hava Üssü — konak ele geçirildi");
 
             _victoryScoreText = CreateText("VictoryScore", card, center, new Vector2(-330f, 0f), new Vector2(640f, 70f), 46, TextAnchor.MiddleCenter, Color.white);
             _victoryKillsText = CreateText("VictoryKills", card, center, new Vector2(330f, 0f), new Vector2(640f, 70f), 46, TextAnchor.MiddleCenter, Color.white);
@@ -660,7 +690,7 @@ namespace AirfixDogfighter.UI
             var button = image.gameObject.AddComponent<Button>();
             button.targetGraphic = image;
             if (onClick != null) button.onClick.AddListener(onClick);
-            CreateText(objectName + "Text", image.rectTransform, center, Vector2.zero, new Vector2(420f, 100f), 42, TextAnchor.MiddleCenter, textColor).text = label;
+            LocalizedText.Bind(CreateText(objectName + "Text", image.rectTransform, center, Vector2.zero, new Vector2(420f, 100f), 42, TextAnchor.MiddleCenter, textColor), label);
         }
 
         /// <summary>
@@ -700,7 +730,7 @@ namespace AirfixDogfighter.UI
             CreateImage("BorderTop", band.rectTransform, new Vector2(0.5f, 1f), new Vector2(0f, -3f), new Vector2(1160f, 6f), _accentColor);
             CreateImage("BorderBottom", band.rectTransform, new Vector2(0.5f, 0f), new Vector2(0f, 3f), new Vector2(1160f, 6f), _accentColor);
             Text title = CreateText("Title", band.rectTransform, new Vector2(0.5f, 0.5f), new Vector2(0f, 24f), new Vector2(1140f, 90f), 64, TextAnchor.MiddleCenter, _accentColor);
-            title.text = "TEKNOLOJİ SEVİYESİ YÜKSELDİ!";
+            LocalizedText.Bind(title, "TEKNOLOJİ SEVİYESİ YÜKSELDİ!");
             var shadow = title.gameObject.AddComponent<Shadow>();
             shadow.effectColor = new Color(0f, 0f, 0f, 0.8f);
             shadow.effectDistance = new Vector2(3f, -3f);
