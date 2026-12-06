@@ -22,14 +22,14 @@ namespace AirfixDogfighter.Combat
     {
         private static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
         private static readonly int EmissionColorId = Shader.PropertyToID("_EmissionColor");
-        private const float MaxOpenAngle = 85f;
+        private const float MaxOpenAngle = 90f;
         private const int MaxFollowers = 4;
         private const int IgnoreRaycastLayer = 2;
 
         [Header("Kapı")]
         [Tooltip("Açılınca menteşesi etrafında odaya doğru dönen kapı kanadı (bağlı kopya anahtarda boş bırakılır).")]
         [SerializeField] private Transform _door;
-        [Tooltip("En fazla açılma açısı; kanat duvardan dışarı taşmasın diye 85° ile sınırlıdır.")]
+        [Tooltip("En fazla açılma açısı (90°): pivot kanadın oda tarafı menteşe köşesinde olduğundan kanat kasaya/duvara girmez.")]
         [SerializeField, Range(10f, MaxOpenAngle)] private float _openAngle = MaxOpenAngle;
         [SerializeField] private float _openDuration = 1.6f;
         [SerializeField] private string _openMessage = "Kapı Açıldı!";
