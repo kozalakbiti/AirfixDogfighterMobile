@@ -38690,7 +38690,7 @@ Transform:
   m_GameObject: {fileID: 466693408}
   serializedVersion: 2
   m_LocalRotation: {x: -0, y: 0.7071068, z: -0, w: 0.7071068}
-  m_LocalPosition: {x: 50.81163, y: 11.990712, z: 176.46478}
+  m_LocalPosition: {x: 49.537, y: 11.990712, z: 176.46478}
   m_LocalScale: {x: 1, y: 1, z: 1}
   m_ConstrainProportionsScale: 0
   m_Children: []
@@ -38728,6 +38728,7 @@ MonoBehaviour:
   _idleColorB: {r: 1, g: 0.82, b: 0.1, a: 1}
   _openColor: {r: 0.15, g: 1, b: 0.3, a: 1}
   _emissionIntensity: 2.2
+  _hitboxDepth: 2.7
 --- !u!1 &470730283
 GameObject:
   m_ObjectHideFlags: 0
@@ -169122,7 +169123,7 @@ Transform:
   m_GameObject: {fileID: 1996296142}
   serializedVersion: 2
   m_LocalRotation: {x: -0, y: -0.7071068, z: -0, w: 0.7071068}
-  m_LocalPosition: {x: 43.958588, y: 12.990706, z: 176.46478}
+  m_LocalPosition: {x: 48.8142, y: 12.990706, z: 176.46478}
   m_LocalScale: {x: 1, y: 1, z: 1}
   m_ConstrainProportionsScale: 0
   m_Children: []
@@ -169160,6 +169161,7 @@ MonoBehaviour:
   _idleColorB: {r: 1, g: 0.82, b: 0.1, a: 1}
   _openColor: {r: 0.15, g: 1, b: 0.3, a: 1}
   _emissionIntensity: 2.2
+  _hitboxDepth: 2.7
 --- !u!1 &1996727877
 GameObject:
   m_ObjectHideFlags: 0

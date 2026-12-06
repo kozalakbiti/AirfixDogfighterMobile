@@ -62,6 +62,9 @@ namespace AirfixDogfighter.Combat
         [SerializeField] private Color _idleColorB = new Color(1f, 0.82f, 0.1f);
         [SerializeField] private Color _openColor = new Color(0.15f, 1f, 0.3f);
         [SerializeField] private float _emissionIntensity = 2.2f;
+        [Tooltip("İsabet kutusunun duvar yüzeyinden öne taşma derinliği. Görsel duvara sıfır yaslıyken duvarın BoxCollider'ı " +
+                 "görselden kalınsa, kutu o collider yüzünün önüne çıkacak kadar derin olmalı (yoksa mermi önce duvara çarpar).")]
+        [SerializeField, Min(0.3f)] private float _hitboxDepth = 1.3f;
 
         /// <summary>Bir kapı açıldığında ya da kapandığında (görev bildirimi ve ses dinler). Yalnızca ana anahtar tetikler.</summary>
         public static event Action<DoorSwitchTarget> Activated;
@@ -393,15 +396,15 @@ namespace AirfixDogfighter.Combat
             _buttonRenderer = CreatePart("Button", cube, buttonMaterial, new Vector3(0f, 0f, 0.6f),
                 new Vector3(_plateSize.x * 0.5f, _plateSize.y * 0.5f, 0.35f)).GetComponent<Renderer>();
 
-            // Katı, açık, Default katmanda isabet kutusu: plakadan biraz büyük ve duvardan 1.3 birim öne taşar
+            // Katı, açık, Default katmanda isabet kutusu: plakadan biraz büyük ve duvardan _hitboxDepth birim öne taşar
             // (mermi/roket ışını duvara çarpmadan önce anahtara değer; sığ açılı atışlar da algılanır).
             if (gameObject.layer == IgnoreRaycastLayer) gameObject.layer = 0;
             var box = GetComponent<BoxCollider>();
             if (box == null) box = gameObject.AddComponent<BoxCollider>();
             box.isTrigger = false;
             box.enabled = true;
-            box.center = new Vector3(0f, 0f, 0.65f);
-            box.size = new Vector3(_plateSize.x * 1.15f, _plateSize.y * 1.15f, 1.3f);
+            box.center = new Vector3(0f, 0f, _hitboxDepth * 0.5f);
+            box.size = new Vector3(_plateSize.x * 1.15f, _plateSize.y * 1.15f, _hitboxDepth);
             _collider = box;
         }
 
