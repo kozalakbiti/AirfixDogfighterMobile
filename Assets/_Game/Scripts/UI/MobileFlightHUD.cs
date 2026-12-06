@@ -20,6 +20,7 @@ namespace AirfixDogfighter.UI
     {
         private const float ReferenceWidth = 1920f;
         private const float ReferenceHeight = 1080f;
+        private const float KeyboardThrottleRate = 0.6f;   // Shift / Ctrl: MIN → MAX ≈ 1,7 sn
 
         [Header("Referanslar")]
         [SerializeField] private AircraftController _aircraft;
@@ -29,7 +30,7 @@ namespace AirfixDogfighter.UI
         [SerializeField] private Camera _camera;
 
         [Header("Davranış")]
-        [Tooltip("Kapalıyken dokunmatik kontroller masaüstünde de görünür (fareyle test).")]
+        [Tooltip("İşaretliyse masaüstünde dokunmatik kontroller Ayarlar'dan açılsa bile gizlenir. Kapalıyken masaüstünde Ayarlar → Ekran Kontrolleri belirler.")]
         [SerializeField] private bool _hideTouchControlsOnDesktop;
         // Not: alan adları bilinçli olarak yenilendi — sahnede kayıtlı eski değerler (takip kapalı / 60 m) geçersiz kalsın,
         // yeni varsayılanlar (nişan hattında, 140 m ileride) uygulansın.
@@ -301,6 +302,46 @@ namespace AirfixDogfighter.UI
             _gyroGain = GameSettings.JoystickSensitivity * GameSettings.GyroSensitivity;
             bool gyro = GameSettings.GyroEnabled;
             if (gyro != _gyroActive) SetGyroActive(gyro);
+            SetTouchControlsVisible(WantsTouchControls());
+        }
+
+        /// <summary>
+        /// Telefonda dokunmatik kontroller her zaman görünür. Bilgisayarda Ayarlar → "Ekran Kontrolleri" (varsayılan kapalı:
+        /// klavye + fare yeterli, ekran kalabalık olmaz). Inspector'daki _hideTouchControlsOnDesktop masaüstünde zorla gizler.
+        /// </summary>
+        private bool WantsTouchControls()
+        {
+            if (Application.isMobilePlatform) return true;
+            return GameSettings.TouchControls && !_hideTouchControlsOnDesktop;
+        }
+
+        /// <summary>Joystick, gaz kolu ve ATEŞ / ROKET / DÜZELT görünürlüğü (ayar değişince; her kare değil). Gaz kolu gizliyken de değeri kullanılır.</summary>
+        private void SetTouchControlsVisible(bool visible)
+        {
+            if (_joystick == null || visible == _touchVisible) return;
+            _touchVisible = visible;
+            _joystick.gameObject.SetActive(visible);
+            _throttle.gameObject.SetActive(visible);
+            _fireButton.gameObject.SetActive(visible);
+            _rocketButton.gameObject.SetActive(visible);
+            _recoverButton.gameObject.SetActive(visible);
+            _lastCockpitWidth = -1f;   // kokpit paneli yeni boşluğa göre yeniden sığdırılsın
+        }
+
+        /// <summary>
+        /// Klavye gaz kolu (bilgisayar): Shift basılıyken gaz artar, Ctrl basılıyken azalır; bırakılınca kol yerinde kalır.
+        /// Gaz kolu gizli olsa da aynı Slider değeri uçağa iletilir (pistte MIN başlar → Shift ile kalkış).
+        /// </summary>
+        private void ReadKeyboardThrottle(float dt)
+        {
+#if ENABLE_INPUT_SYSTEM
+            UnityEngine.InputSystem.Keyboard kb = UnityEngine.InputSystem.Keyboard.current;
+            if (kb == null) return;
+            float dir = 0f;
+            if (kb.leftShiftKey.isPressed || kb.rightShiftKey.isPressed) dir += 1f;
+            if (kb.leftCtrlKey.isPressed || kb.rightCtrlKey.isPressed) dir -= 1f;
+            if (dir != 0f) _throttle.SetValueWithoutNotify(Mathf.Clamp01(_throttle.value + dir * KeyboardThrottleRate * dt));
+#endif
         }
 
         // ---------------------------------------------------------------- Jiroskop / ivmeölçer (telefon eğimi)
@@ -510,6 +551,7 @@ namespace AirfixDogfighter.UI
             }
             // Turbo/fren butonları yok: hız dikey gaz kolundan (0 fren … 0.5 seyir … 1 turbo); kol bırakıldığı yerde kalır.
             _aircraft.SetMobileInput(stick, false, false);
+            ReadKeyboardThrottle(Time.deltaTime);
             _aircraft.SetMobileThrottle(_throttle.value);
 
             // DÜZELT: basıldığı ilk karede sıkışma kurtarma + telefonun mevcut eğimi yeni nötr (kalibrasyon).
@@ -1002,7 +1044,7 @@ namespace AirfixDogfighter.UI
             _safeArea.anchorMax = Vector2.one;
             _safeArea.sizeDelta = Vector2.zero;
 
-            bool showTouch = Application.isMobilePlatform || !_hideTouchControlsOnDesktop;
+            bool showTouch = WantsTouchControls();
             _touchVisible = showTouch;
 
             BuildCrosshair();

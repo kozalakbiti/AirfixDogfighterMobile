@@ -10,7 +10,7 @@ namespace AirfixDogfighter.UI
 {
     /// <summary>
     /// Yalnızca Editor Play modunda: F12 ile oyun ekranının (UI dahil) görüntüsünü
-    /// Masaüstüne "AirfixShot_yyyyMMdd_HHmmss.png" olarak kaydeder.
+    /// Masaüstüne "ToyWingsShot_yyyyMMdd_HHmmss.png" olarak kaydeder.
     /// Sahneye eklemeye gerek yok; oyun başlarken kendini gizli bir objeye kurar.
     /// #if UNITY_EDITOR ile sarılı olduğu için mobil/oyuncu derlemelerine girmez.
     /// </summary>
@@ -33,7 +33,7 @@ namespace AirfixDogfighter.UI
             if (keyboard == null || !keyboard.f12Key.wasPressedThisFrame) return;
 
             string desktop = Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
-            string fileName = "AirfixShot_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".png";
+            string fileName = "ToyWingsShot_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".png";
             string path = Path.Combine(desktop, fileName);
 
             // Kare sonunda Game görünümünü (Screen Space Overlay UI dahil) yakalar.

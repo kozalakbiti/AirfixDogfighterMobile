@@ -456,10 +456,11 @@ namespace AirfixDogfighter.EditorTools
             Part(title, PrimitiveType.Cylinder, "Roundel_Red", new Vector3(0f, 0.2f, -0.014f), new Vector3(90f, 0f, 0f), new Vector3(0.05f, 0.004f, 0.05f), red, false);
 
             // Gölge: aynı yazının koyu kopyası, biraz sağ-altta ve arkada (paylaşılan SDF materyaline dokunmadan)
-            WorldText(title, "TitleTextShadow", "AIRFIX DOGFIGHTER", new Vector3(0.004f, -0.004f, -0.0155f), new Vector2(1150f, 200f), 104,
-                new Color(0.15f, 0.03f, 0.02f, 0.9f));
-            WorldText(title, "TitleText", "AIRFIX DOGFIGHTER", new Vector3(0f, 0f, -0.016f), new Vector2(1150f, 200f), 104,
-                new Color(0.98f, 0.93f, 0.78f));
+            // Tek satır: otomatik boyut uzun adı (TR "TOY WINGS: ODA SAVAŞI" / EN "... ROOM DOGFIGHTER") plakaya sığdırır
+            WorldText(title, "TitleTextShadow", "TOY WINGS: ODA SAVAŞI", new Vector3(0.004f, -0.004f, -0.0155f), new Vector2(1150f, 200f), 104,
+                new Color(0.15f, 0.03f, 0.02f, 0.9f)).textWrappingMode = TextWrappingModes.NoWrap;
+            WorldText(title, "TitleText", "TOY WINGS: ODA SAVAŞI", new Vector3(0f, 0f, -0.016f), new Vector2(1150f, 200f), 104,
+                new Color(0.98f, 0.93f, 0.78f)).textWrappingMode = TextWrappingModes.NoWrap;
         }
 
         /// <summary>Koyu füme/lacivert yarı saydam cam (RGBA 18, 22, 30, 215), URP Lit Transparent, hafif parlak.</summary>

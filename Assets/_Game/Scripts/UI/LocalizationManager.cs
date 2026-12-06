@@ -140,6 +140,10 @@ namespace AirfixDogfighter.UI
 
         private static readonly Dictionary<string, string> English = new Dictionary<string, string>(400, StringComparer.Ordinal)
         {
+            // --- Oyun adı (ana menü 3D başlık plakası)
+            { "TOY WINGS: ODA SAVAŞI", "TOY WINGS: ROOM DOGFIGHTER" },
+            { "Toy Wings: Oda Savaşı", "Toy Wings: Room Dogfighter" },
+
             // --- Ana menü: masa, ipucu, istasyon etiketleri (3D)
             { "HİKAYE\nSEFERİ", "STORY\nCAMPAIGN" },
             { "SERBEST\nUÇUŞ", "FREE\nFLIGHT" },
@@ -277,6 +281,21 @@ namespace AirfixDogfighter.UI
             { "Orta", "Medium" },
             { "Yüksek", "High" },
             { "Kaydet ve Kapat", "Save & Close" },
+            { "Ekran Kontrolleri (Dokunmatik)", "On-Screen Controls (Touch)" },
+
+            // --- Emeği Geçenler
+            { "Emeği Geçenler", "Credits" },
+            { "EMEĞİ GEÇENLER", "CREDITS" },
+            { "Oyun Tasarımı", "Game Design" },
+            { "3D Sanat & Kodlama Araçları", "3D Art & Coding Tools" },
+            { "Varlıklar & Lisanslar", "Assets & Licenses" },
+            { "Yazı Tipi", "Font" },
+            { "Unity 6 (URP)  •  Blender  •  Claude Code (yapay zekâ kodlama yardımcısı)",
+              "Unity 6 (URP)  •  Blender  •  Claude Code (AI coding assistant)" },
+            { "Unity Asset Store paketleri Standart Unity Asset Store EULA ile kullanılmıştır. CC-BY lisanslı modeller yazarlarına atıfla kullanılmıştır; tam liste oyunun itch.io sayfasındadır.",
+              "Unity Asset Store packages are used under the Standard Unity Asset Store EULA. CC-BY licensed models are used with attribution to their authors; the full list is on the game's itch.io page." },
+            { "Bağımsız bir yapımdır; herhangi bir maket ya da oyuncak markasıyla bağlantılı değildir.",
+              "An independent production; not affiliated with any scale-model or toy brand." },
             { "DURAKLATILDI", "PAUSED" },
             { "Devam Et", "Resume" },
             { "Ayarlar", "Settings" },

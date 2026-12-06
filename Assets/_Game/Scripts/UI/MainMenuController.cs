@@ -96,7 +96,8 @@ namespace AirfixDogfighter.UI
         private readonly Image[] _statPips = new Image[StatCount * PlaneStats.MaxLevel];
         private TMP_Text _statName, _statNote;
         private TMP_Text _schemeLabel, _volumeValue, _sensitivityValue;
-        private Toggle _invertToggle, _gyroToggle;
+        private Toggle _invertToggle, _gyroToggle, _touchToggle;
+        private GameObject _creditsPanel;
         private Image[] _qualityButtons;
         private Image[] _languageButtons;
         private System.Action _onLanguageChanged;
@@ -203,7 +204,8 @@ namespace AirfixDogfighter.UI
                     _state = MenuState.Settings;
                     SetIdleUi(false);
                     _invertToggle.SetIsOnWithoutNotify(GameSettings.InvertY); // kayıtla senkron tik
-                    _gyroToggle.SetIsOnWithoutNotify(GameSettings.GyroEnabled);
+                    if (_gyroToggle != null) _gyroToggle.SetIsOnWithoutNotify(GameSettings.GyroEnabled);
+                    if (_touchToggle != null) _touchToggle.SetIsOnWithoutNotify(GameSettings.TouchControls);
                     UiFactory.SetChoice(_qualityButtons, GameSettings.GraphicsQuality);
                     UiFactory.SetChoice(_languageButtons, (int)GameSettings.Language);
                     _settingsPanel.SetActive(true);
@@ -224,6 +226,7 @@ namespace AirfixDogfighter.UI
             _paintPanel.SetActive(false);
             _statsPanel.SetActive(false);
             _settingsPanel.SetActive(false);
+            if (_creditsPanel != null) _creditsPanel.SetActive(false);
             SetIdleUi(true);
         }
 
@@ -788,8 +791,17 @@ namespace AirfixDogfighter.UI
             _invertToggle = UiFactory.MakeLabeledToggle(p, "InvertY", top, new Vector2(-320f, -400f), 56f, GameSettings.InvertY, UiFactory.ButtonDark, UiFactory.Gold,
                 "Yukarı/Aşağı Ters (uçak kumandası gibi)", 32, UiFactory.Cream, 650f, OnInvertChanged);
 
-            _gyroToggle = UiFactory.MakeLabeledToggle(p, "Gyro", top, new Vector2(-320f, -472f), 56f, GameSettings.GyroEnabled, UiFactory.ButtonDark, UiFactory.Gold,
-                "Jiroskop Kontrolü (Telefon Eğimi)", 32, UiFactory.Cream, 650f, OnGyroChanged);
+            // Telefonda: Jiroskop. Bilgisayarda aynı satırda: Ekran Kontrolleri (dokunmatik joystick / butonlar; varsayılan kapalı)
+            if (GameSettings.CanToggleTouchControls)
+            {
+                _touchToggle = UiFactory.MakeLabeledToggle(p, "TouchControls", top, new Vector2(-320f, -472f), 56f, GameSettings.TouchControls,
+                    UiFactory.ButtonDark, UiFactory.Gold, "Ekran Kontrolleri (Dokunmatik)", 32, UiFactory.Cream, 650f, OnTouchControlsChanged);
+            }
+            else
+            {
+                _gyroToggle = UiFactory.MakeLabeledToggle(p, "Gyro", top, new Vector2(-320f, -472f), 56f, GameSettings.GyroEnabled, UiFactory.ButtonDark, UiFactory.Gold,
+                    "Jiroskop Kontrolü (Telefon Eğimi)", 32, UiFactory.Cream, 650f, OnGyroChanged);
+            }
 
             // Grafik Kalitesi: [Düşük] [Orta] [Yüksek] — anında uygulanır (aynı Airfix_GraphicsQuality anahtarı, Duraklat → Ayarlar ile ortak)
             _qualityButtons = UiFactory.MakeChoiceGroup(p, "GraphicsQuality", "Grafik Kalitesi", GameSettings.GraphicsQualityNames, top,
@@ -799,13 +811,99 @@ namespace AirfixDogfighter.UI
             // Dil / Language: [Türkçe] [English] — menü, görev defteri ve masa etiketleri anında değişir
             _languageButtons = UiFactory.MakeLanguageChoice(p, top, new Vector2(0f, -708f), 700f, 64f, 30, 32);
 
-            UiFactory.MakeButton(p, "Close", "Kaydet ve Kapat", new Vector2(0.5f, 0f), new Vector2(0f, 70f), new Vector2(400f, 88f),
+            // Alt sıra: [Emeği Geçenler] [Kaydet ve Kapat]
+            var bottom = new Vector2(0.5f, 0f);
+            UiFactory.MakeButton(p, "Credits", "Emeği Geçenler", bottom, new Vector2(-205f, 70f), new Vector2(370f, 88f),
+                UiFactory.ButtonDark, UiFactory.Cream, 34, OpenCredits);
+            UiFactory.MakeButton(p, "Close", "Kaydet ve Kapat", bottom, new Vector2(205f, 70f), new Vector2(370f, 88f),
                 UiFactory.ButtonDark, UiFactory.Cream, 34, Back);
 
             OnVolumeLabel(GameSettings.MasterVolume);
             OnSensitivityLabel(GameSettings.JoystickSensitivity);
             _settingsPanel = dim.gameObject;
             _settingsPanel.SetActive(false);
+
+            BuildCreditsPanel(canvas);
+        }
+
+        // ---------------------------------------------------------------- EMEĞİ GEÇENLER (Ayarlar → Emeği Geçenler)
+
+        // Başlık + içerik satırları (Türkçe kaynak; İngilizcesi LocalizationManager sözlüğünde, dil değişince kendiliğinden güncellenir)
+        private static readonly string[] CreditHeadings =
+        {
+            "Oyun Tasarımı",
+            "3D Sanat & Kodlama Araçları",
+            "Varlıklar & Lisanslar",
+            "Yazı Tipi",
+        };
+
+        private static readonly string[] CreditLines =
+        {
+            "Onur",
+            "Unity 6 (URP)  •  Blender  •  Claude Code (yapay zekâ kodlama yardımcısı)",
+            "Unity Asset Store paketleri Standart Unity Asset Store EULA ile kullanılmıştır. CC-BY lisanslı modeller yazarlarına atıfla kullanılmıştır; tam liste oyunun itch.io sayfasındadır.",
+            "Liberation Sans — SIL Open Font License 1.1",
+        };
+
+        /// <summary>
+        /// Kısa, şık Emeği Geçenler paneli (koyu cam + altın çerçeve; Ayarlar'ın üstünde açılır). Awake'te bir kez kurulur;
+        /// metinler sabit ve sözlükte olduğundan dil değişince LocalizedText ile anında güncellenir.
+        /// </summary>
+        private void BuildCreditsPanel(RectTransform canvas)
+        {
+            var center = new Vector2(0.5f, 0.5f);
+            var top = new Vector2(0.5f, 1f);
+            Image dim = UiFactory.MakeFill(canvas, "CreditsDim", new Color(0f, 0f, 0f, 0.55f));
+            Image panel = UiFactory.MakeImage(dim.transform, "CreditsPanel", center, Vector2.zero, new Vector2(1000f, 860f), UiFactory.Glass);
+            UiFactory.AddFrame(panel);
+            Transform p = panel.transform;
+
+            UiFactory.MakeText(p, "Title", "EMEĞİ GEÇENLER", 54, UiFactory.Gold, TextAnchor.MiddleCenter, top, new Vector2(0f, -56f), new Vector2(940f, 80f));
+            UiFactory.MakeText(p, "Game", "Toy Wings: Oda Savaşı", 34, UiFactory.Cream, TextAnchor.MiddleCenter, top, new Vector2(0f, -116f), new Vector2(940f, 50f), false);
+
+            float y = -190f;
+            for (int i = 0; i < CreditHeadings.Length; i++)
+            {
+                bool longLine = CreditLines[i].Length > 90;
+                float bodyHeight = longLine ? 112f : 44f;
+                UiFactory.MakeText(p, "Heading_" + i, CreditHeadings[i], 30, UiFactory.Gold, TextAnchor.MiddleLeft, top, new Vector2(0f, y), new Vector2(880f, 40f));
+                y -= 22f + bodyHeight * 0.5f;
+                TMP_Text body = UiFactory.MakeText(p, "Line_" + i, CreditLines[i], 26, UiFactory.Cream, TextAnchor.UpperLeft, top,
+                    new Vector2(0f, y), new Vector2(880f, bodyHeight), false);
+                body.enableAutoSizing = true;
+                body.fontSizeMin = 18f;
+                body.fontSizeMax = 26f;
+                body.overflowMode = TMPro.TextOverflowModes.Ellipsis;
+                y -= bodyHeight * 0.5f + 34f;
+            }
+
+            UiFactory.MakeText(p, "Disclaimer",
+                "Bağımsız bir yapımdır; herhangi bir maket ya da oyuncak markasıyla bağlantılı değildir.",
+                22, UiFactory.Muted, TextAnchor.MiddleCenter, new Vector2(0.5f, 0f), new Vector2(0f, 150f), new Vector2(920f, 60f), false);
+
+            Button back = UiFactory.MakeButton(p, "Back", "< Geri", new Vector2(0.5f, 0f), new Vector2(0f, 70f), new Vector2(360f, 88f),
+                UiFactory.ButtonDark, UiFactory.Cream, 34, CloseCredits);
+            TMP_Text backLabel = back.GetComponentInChildren<TMP_Text>();
+            if (backLabel != null) backLabel.richText = false;   // "<" zengin metin etiketi sayılmasın
+
+            _creditsPanel = dim.gameObject;
+            _creditsPanel.SetActive(false);
+        }
+
+        private void OpenCredits()
+        {
+            if (_creditsPanel != null) _creditsPanel.SetActive(true);
+        }
+
+        private void CloseCredits()
+        {
+            if (_creditsPanel != null) _creditsPanel.SetActive(false);
+        }
+
+        private static void OnTouchControlsChanged(bool on)
+        {
+            GameSettings.TouchControls = on;
+            GameSettings.Save();
         }
 
         private void OnVolumeChanged(float v)

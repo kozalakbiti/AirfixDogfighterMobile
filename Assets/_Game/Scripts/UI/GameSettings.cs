@@ -44,6 +44,7 @@ namespace AirfixDogfighter.UI
         private const string PlaneModelKey = "Airfix_PlaneModel";
         private const string GyroEnabledKey = "Airfix_GyroEnabled";
         private const string GyroSensitivityKey = "Airfix_GyroSensitivity";
+        private const string TouchControlsKey = "Airfix_TouchControls";
 
         /// <summary>UÇAK &amp; BOYA istasyonundaki uçak modelleri (PlaneModelSelector girişleriyle aynı sıra).</summary>
         public static readonly string[] PlaneModelNames = { "Spitfire", "Zero", "P-38 Lightning", "P-51 Mustang", "F4U Corsair", "Ju-87 Stuka" };
@@ -104,6 +105,23 @@ namespace AirfixDogfighter.UI
                 ControlsChanged?.Invoke();
             }
         }
+
+        /// <summary>
+        /// Ekran üstü dokunmatik kontroller (joystick, gaz kolu, ATEŞ / ROKET / DÜZELT). Varsayılan: telefonda açık, bilgisayarda
+        /// kapalı (klavye + fare). Bilgisayarda Ayarlar'dan açılabilir; değişince HUD anında gösterir / gizler.
+        /// </summary>
+        public static bool TouchControls
+        {
+            get => PlayerPrefs.GetInt(TouchControlsKey, Application.isMobilePlatform ? 1 : 0) != 0;
+            set
+            {
+                PlayerPrefs.SetInt(TouchControlsKey, value ? 1 : 0);
+                ControlsChanged?.Invoke();
+            }
+        }
+
+        /// <summary>Ayarlar'da "Ekran Kontrolleri" seçeneği gösterilsin mi (yalnızca bilgisayar; telefonda kontroller hep açık).</summary>
+        public static bool CanToggleTouchControls => !Application.isMobilePlatform;
 
         public const float MinGyroSensitivity = 0.5f;
         public const float MaxGyroSensitivity = 2f;

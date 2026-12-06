@@ -19,7 +19,7 @@ namespace AirfixDogfighter.UI
         private GameObject _pauseButton, _overlay, _mainView, _settingsView;
         private Slider _volumeSlider, _sensitivitySlider;
         private TMP_Text _volumeValue, _sensitivityValue;
-        private Toggle _invertToggle, _gyroToggle;
+        private Toggle _invertToggle, _gyroToggle, _touchToggle;
         private Image[] _qualityButtons;
         private Image[] _languageButtons;
         private float _previousTimeScale = 1f;
@@ -73,6 +73,8 @@ namespace AirfixDogfighter.UI
             AudioListener.pause = false;
             _overlay.SetActive(false);
             _pauseButton.SetActive(true);
+            // Fareyle tıklanan buton seçili kalmasın: Space (makineli tüfek) UI "Submit" olarak onu tetiklemesin
+            if (UnityEngine.EventSystems.EventSystem.current != null) UnityEngine.EventSystems.EventSystem.current.SetSelectedGameObject(null);
             // Oyuncu telefonu duraklatmadayken farklı açıda tutmuş olabilir: mevcut eğim yeni "düz uçuş" referansı
             GameSettings.RequestGyroCalibration();
         }
@@ -159,8 +161,17 @@ namespace AirfixDogfighter.UI
             _invertToggle = UiFactory.MakeLabeledToggle(s, "InvertY", top, new Vector2(-240f, -430f), 56f, GameSettings.InvertY,
                 UiFactory.ButtonDark, UiFactory.Gold, "Yukarı/Aşağı Ters", 32, UiFactory.Cream, 420f, OnInvertChanged);
 
-            _gyroToggle = UiFactory.MakeLabeledToggle(s, "Gyro", top, new Vector2(-240f, -505f), 56f, GameSettings.GyroEnabled,
-                UiFactory.ButtonDark, UiFactory.Gold, "Jiroskop Kontrolü (Telefon Eğimi)", 28, UiFactory.Cream, 480f, OnGyroChanged);
+            // Telefonda: Jiroskop. Bilgisayarda aynı satırda: Ekran Kontrolleri (dokunmatik joystick / butonlar aç-kapa)
+            if (GameSettings.CanToggleTouchControls)
+            {
+                _touchToggle = UiFactory.MakeLabeledToggle(s, "TouchControls", top, new Vector2(-240f, -505f), 56f, GameSettings.TouchControls,
+                    UiFactory.ButtonDark, UiFactory.Gold, "Ekran Kontrolleri (Dokunmatik)", 28, UiFactory.Cream, 480f, OnTouchControlsChanged);
+            }
+            else
+            {
+                _gyroToggle = UiFactory.MakeLabeledToggle(s, "Gyro", top, new Vector2(-240f, -505f), 56f, GameSettings.GyroEnabled,
+                    UiFactory.ButtonDark, UiFactory.Gold, "Jiroskop Kontrolü (Telefon Eğimi)", 28, UiFactory.Cream, 480f, OnGyroChanged);
+            }
 
             // Grafik Kalitesi: [Düşük] [Orta] [Yüksek] — oyun duraklıyken de anında uygulanır
             _qualityButtons = UiFactory.MakeChoiceGroup(s, "GraphicsQuality", "Grafik Kalitesi", GameSettings.GraphicsQualityNames, top,
@@ -186,7 +197,8 @@ namespace AirfixDogfighter.UI
             _volumeSlider.SetValueWithoutNotify(volume);
             _sensitivitySlider.SetValueWithoutNotify(sens);
             _invertToggle.SetIsOnWithoutNotify(GameSettings.InvertY);
-            _gyroToggle.SetIsOnWithoutNotify(GameSettings.GyroEnabled);
+            if (_gyroToggle != null) _gyroToggle.SetIsOnWithoutNotify(GameSettings.GyroEnabled);
+            if (_touchToggle != null) _touchToggle.SetIsOnWithoutNotify(GameSettings.TouchControls);
             UiFactory.SetChoice(_qualityButtons, GameSettings.GraphicsQuality);
             UiFactory.SetChoice(_languageButtons, (int)GameSettings.Language);
             SetVolumeLabel(volume);
@@ -235,6 +247,12 @@ namespace AirfixDogfighter.UI
         private static void OnGyroChanged(bool on)
         {
             GameSettings.GyroEnabled = on; // ControlsChanged → MobileFlightHUD sensörü açar/kapatır (açılınca kalibre eder)
+            GameSettings.Save();
+        }
+
+        private static void OnTouchControlsChanged(bool on)
+        {
+            GameSettings.TouchControls = on; // ControlsChanged → MobileFlightHUD joystick / gaz kolu / butonları gösterir-gizler
             GameSettings.Save();
         }
 

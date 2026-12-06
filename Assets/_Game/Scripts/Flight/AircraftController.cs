@@ -505,8 +505,13 @@ namespace AirfixDogfighter.Flight
                 if (kb.dKey.isPressed || kb.rightArrowKey.isPressed) stick.x += 1f;
                 if (kb.wKey.isPressed || kb.upArrowKey.isPressed) stick.y += 1f;
                 if (kb.sKey.isPressed || kb.downArrowKey.isPressed) stick.y -= 1f;
-                boost |= kb.leftShiftKey.isPressed || kb.rightShiftKey.isPressed;
-                brake |= kb.spaceKey.isPressed;
+                // Shift / Ctrl: HUD gaz kolu varsa kolu artırır / azaltır (MobileFlightHUD); yoksa doğrudan turbo / fren.
+                // Space makineli tüfektir (WeaponSystem).
+                if (!_hasThrottle)
+                {
+                    boost |= kb.leftShiftKey.isPressed || kb.rightShiftKey.isPressed;
+                    brake |= kb.leftCtrlKey.isPressed || kb.rightCtrlKey.isPressed;
+                }
                 if (kb.hKey.wasPressedThisFrame) Recover();
             }
 

@@ -382,9 +382,10 @@ namespace AirfixDogfighter.Combat
             Keyboard kb = Keyboard.current;
             if (kb != null)
             {
-                fire |= kb.fKey.isPressed || kb.leftCtrlKey.isPressed;
-                rocket |= kb.rKey.wasPressedThisFrame;
-                rocketHeld |= kb.rKey.isPressed;
+                // Makineli tüfek: Space (F yedek); Roket: E (R yedek). Ctrl gaz azaltmadır (MobileFlightHUD).
+                fire |= kb.spaceKey.isPressed || kb.fKey.isPressed;
+                rocket |= kb.eKey.wasPressedThisFrame || kb.rKey.wasPressedThisFrame;
+                rocketHeld |= kb.eKey.isPressed || kb.rKey.isPressed;
             }
 
             Mouse mouse = Mouse.current;
